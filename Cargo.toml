@@ -1,0 +1,15 @@
+[package]
+name = "vmacs"
+version = "0.2.0"
+edition = "2024"
+description = "Minimalist, terminal-only Emacs variant in Rust (derived from Atto Emacs)"
+
+[dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

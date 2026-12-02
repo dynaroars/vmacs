@@ -1,24 +1,24 @@
 # vmacs
 
-A minimalist, terminal-only Emacs variant in ~2,100 lines of C.
+A minimalist, terminal-only Emacs variant written in Rust (no `ncurses` dependency—uses raw POSIX `termios` and ANSI escape sequences).
 
-`vmacs` is derived from Hugh Barney's [Atto Emacs](https://github.com/hughbarney/atto) (which in turn is derived from Anthony Howe's public domain *Anthony's Editor*), using a buffer-gap architecture and `ncurses`.
+`vmacs` is derived from Hugh Barney's [Atto Emacs](https://github.com/hughbarney/atto) (originally derived from Anthony Howe's public domain *Anthony's Editor*).
 
 ## Building & Running
 
 ```sh
-make
-./vmacs [filename]
+cargo build --release
+./target/release/vmacs [filename]
 ```
 
 ## Features
 
-* Minimalist, fast terminal-only Emacs keybindings
+* Minimalist, fast terminal-only Emacs keybindings (zero `ncurses` dependency, ~350 KB stripped binary)
 * Multiple buffers and split windows (`C-x 1`, `C-x 2`, `C-x o`)
-* Per-buffer undo (`C-_` / `Ctrl+Shift+-`)
+* Per-buffer undo (`C-_` / `Ctrl+Shift+-`) with coalescing and modified-flag tracking
 * Incremental forward/reverse search (`C-s`, `C-r`) and query replace (`M-r`)
-* Cut, copy, paste, kill-to-EOL, goto-line, filename completion
-* Basic syntax highlighting and UTF-8 support
+* Cut, copy, paste, kill-to-EOL, goto-line, native tab filename completion
+* Basic syntax highlighting and native UTF-8 support
 
 ## vmacs Key Bindings
 

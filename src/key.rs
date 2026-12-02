@@ -1,0 +1,154 @@
+use crate::term::{ReadByte, Terminal};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Char(char),
+    Ctrl(u8),
+    Meta(char),
+    MetaEsc,
+    Esc,
+    Enter,
+    Tab,
+    Backspace,
+    Delete,
+    Insert,
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    MetaUp,
+    MetaDown,
+    MetaHome,
+    MetaEnd,
+    Resize,
+    Unknown,
+}
+
+fn utf8_len(first: u8) -> usize {
+    if first < 0x80 {
+        1
+    } else if first < 0xE0 {
+        2
+    } else if first < 0xF0 {
+        3
+    } else {
+        4
+    }
+}
+
+fn parse_csi(term: &Terminal) -> Key {
+    let mut seq = [0u8; 16];
+    let mut len = 0;
+
+    while len < seq.len() {
+        match term.read_byte(25) {
+            ReadByte::Byte(b) => {
+                seq[len] = b;
+                len += 1;
+                if (0x40..=0x7E).contains(&b) {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+
+    match &seq[..len] {
+        b"A" => Key::Up,
+        b"B" => Key::Down,
+        b"C" => Key::Right,
+        b"D" => Key::Left,
+        b"H" | b"1~" | b"7~" => Key::Home,
+        b"F" | b"4~" | b"8~" => Key::End,
+        b"2~" => Key::Insert,
+        b"3~" => Key::Delete,
+        b"5~" => Key::PageUp,
+        b"6~" => Key::PageDown,
+        // CSI u / kitty encodings for Ctrl+Shift+- (Ctrl+_)
+        b"95;5u" | b"95;6u" | b"45;6u" => Key::Ctrl(b'_'),
+        _ => Key::Unknown,
+    }
+}
+
+fn parse_ss3(term: &Terminal) -> Key {
+    match term.read_byte(25) {
+        ReadByte::Byte(b'H') => Key::Home,
+        ReadByte::Byte(b'F') => Key::End,
+        ReadByte::Byte(b'A') => Key::Up,
+        ReadByte::Byte(b'B') => Key::Down,
+        ReadByte::Byte(b'C') => Key::Right,
+        ReadByte::Byte(b'D') => Key::Left,
+        _ => Key::Unknown,
+    }
+}
+
+fn parse_escape(term: &Terminal) -> Key {
+    match term.read_byte(50) {
+        ReadByte::Timeout => Key::Esc,
+        ReadByte::Resized => Key::Resize,
+        ReadByte::Eof => Key::Esc,
+        ReadByte::Byte(b'[') => parse_csi(term),
+        ReadByte::Byte(b'O') => parse_ss3(term),
+        ReadByte::Byte(0x1B) => {
+            // Check for ESC ESC [A / [B / OH / OF (Meta+Arrow / Meta+Home / Meta+End)
+            match term.read_byte(20) {
+                ReadByte::Byte(b'[') => match parse_csi(term) {
+                    Key::Up => Key::MetaUp,
+                    Key::Down => Key::MetaDown,
+                    Key::Home => Key::MetaHome,
+                    Key::End => Key::MetaEnd,
+                    _ => Key::Unknown,
+                },
+                ReadByte::Byte(b'O') => match parse_ss3(term) {
+                    Key::Home => Key::MetaHome,
+                    Key::End => Key::MetaEnd,
+                    _ => Key::Unknown,
+                },
+                _ => Key::MetaEsc,
+            }
+        }
+        ReadByte::Byte(b) => Key::Meta(b as char),
+    }
+}
+
+pub fn read_key(term: &Terminal) -> Option<Key> {
+    match term.read_byte(-1) {
+        ReadByte::Eof => None,
+        ReadByte::Timeout => Some(Key::Unknown),
+        ReadByte::Resized => Some(Key::Resize),
+        ReadByte::Byte(b) => Some(match b {
+            0x00 => Key::Ctrl(b' '),
+            0x08 | 0x7F => Key::Backspace,
+            0x09 => Key::Tab,
+            0x0A | 0x0D => Key::Enter,
+            0x1B => parse_escape(term),
+            0x1F => Key::Ctrl(b'_'),
+            1..=26 => Key::Ctrl(b'a' + b - 1),
+            0x20..=0x7E => Key::Char(b as char),
+            0x80..=0xFF => {
+                let need = utf8_len(b);
+                let mut buf = [0u8; 4];
+                buf[0] = b;
+                let mut got = 1;
+                while got < need {
+                    if let ReadByte::Byte(nb) = term.read_byte(20) {
+                        buf[got] = nb;
+                        got += 1;
+                    } else {
+                        break;
+                    }
+                }
+                std::str::from_utf8(&buf[..got])
+                    .ok()
+                    .and_then(|s| s.chars().next())
+                    .map(Key::Char)
+                    .unwrap_or(Key::Unknown)
+            }
+            _ => Key::Unknown,
+        }),
+    }
+}
