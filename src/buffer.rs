@@ -26,6 +26,7 @@ pub struct Buffer {
     pub saved_page: usize,
     pub saved_mark: Option<usize>,
     undo_stack: Vec<UndoEntry>,
+    redo_stack: Vec<UndoEntry>,
 }
 
 impl Buffer {
@@ -40,6 +41,7 @@ impl Buffer {
             saved_page: 0,
             saved_mark: None,
             undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
         }
     }
 
@@ -89,6 +91,7 @@ impl Buffer {
         self.text = content;
         self.modified = false;
         self.undo_stack.clear();
+        self.redo_stack.clear();
         Ok(len)
     }
 
@@ -97,6 +100,9 @@ impl Buffer {
         self.modified = false;
         for u in &mut self.undo_stack {
             u.was_modified = true;
+        }
+        for r in &mut self.redo_stack {
+            r.was_modified = true;
         }
         Ok(self.text.len())
     }
@@ -141,6 +147,7 @@ impl Buffer {
 
         self.text.insert(pt, ch);
         self.modified = true;
+        self.redo_stack.clear();
         (pt + new_len, new_len as isize)
     }
 
@@ -160,6 +167,7 @@ impl Buffer {
                 },
             });
             self.modified = true;
+            self.redo_stack.clear();
         }
         self.text.insert_str(pt, s);
         (pt + s.len(), s.len() as isize)
@@ -182,6 +190,7 @@ impl Buffer {
         });
         self.text.drain(start..end);
         self.modified = true;
+        self.redo_stack.clear();
         let delta = -(removed.len() as isize);
         (removed, delta)
     }
@@ -208,35 +217,74 @@ impl Buffer {
         });
         self.text.replace_range(start..end, replacement);
         self.modified = true;
+        self.redo_stack.clear();
         replacement.len() as isize - old_len as isize
     }
 
-    pub fn undo(&mut self) -> Option<(usize, usize, isize)> {
-        let entry = self.undo_stack.pop()?;
+    fn apply_history(
+        &mut self,
+        entry: UndoEntry,
+        current_cursor: usize,
+    ) -> (UndoEntry, usize, usize, isize) {
         let pt = self.clamp_boundary(entry.point);
-        let delta = match entry.kind {
+        let prev_modified = self.modified;
+        let (reverse_kind, delta) = match entry.kind {
             UndoKind::Insert { len, .. } => {
                 let end = self.clamp_boundary(pt.saturating_add(len));
-                let removed = end - pt;
+                let removed = self.text[pt..end].to_string();
+                let removed_len = removed.len();
                 self.text.drain(pt..end);
-                -(removed as isize)
+                (UndoKind::Delete { data: removed }, -(removed_len as isize))
             }
             UndoKind::Delete { data } => {
                 let added = data.len();
                 self.text.insert_str(pt, &data);
-                added as isize
+                (
+                    UndoKind::Insert {
+                        len: added,
+                        no_coalesce: true,
+                    },
+                    added as isize,
+                )
             }
             UndoKind::Replace { old_data, new_len } => {
                 let end = self.clamp_boundary(pt.saturating_add(new_len));
-                let removed = end - pt;
+                let current_slice = self.text[pt..end].to_string();
+                let removed = current_slice.len();
                 let added = old_data.len();
                 self.text.replace_range(pt..end, &old_data);
-                added as isize - removed as isize
+                (
+                    UndoKind::Replace {
+                        old_data: current_slice,
+                        new_len: added,
+                    },
+                    added as isize - removed as isize,
+                )
             }
         };
 
         self.modified = entry.was_modified;
         let new_cursor = self.clamp_boundary(entry.cursor);
+        let reverse_entry = UndoEntry {
+            point: pt,
+            cursor: current_cursor,
+            was_modified: prev_modified,
+            kind: reverse_kind,
+        };
+        (reverse_entry, new_cursor, pt, delta)
+    }
+
+    pub fn undo(&mut self, current_cursor: usize) -> Option<(usize, usize, isize)> {
+        let entry = self.undo_stack.pop()?;
+        let (rev, new_cursor, pt, delta) = self.apply_history(entry, current_cursor);
+        self.redo_stack.push(rev);
+        Some((new_cursor, pt, delta))
+    }
+
+    pub fn redo(&mut self, current_cursor: usize) -> Option<(usize, usize, isize)> {
+        let entry = self.redo_stack.pop()?;
+        let (rev, new_cursor, pt, delta) = self.apply_history(entry, current_cursor);
+        self.undo_stack.push(rev);
         Some((new_cursor, pt, delta))
     }
 

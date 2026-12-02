@@ -172,6 +172,7 @@ pub fn render_window(
     buf: &Buffer,
     is_current: bool,
     total_cols: usize,
+    ghost: Option<&str>,
 ) {
     let cols = win.cols.max(1);
     let has_right_border = win.left + win.cols < total_cols;
@@ -228,6 +229,35 @@ pub fn render_window(
                 win.row = i;
                 win.col = j;
                 found_point = true;
+
+                // Render Copilot-style dim gray ghost text at cursor when at EOL or EOF
+                if is_current {
+                    if let Some(gtext) = ghost {
+                        let at_eol = scan >= buf.len() || buf.char_at(scan) == Some('\n');
+                        if at_eol && !gtext.is_empty() && i < win.top + win.rows {
+                            let first_line = gtext.split('\n').next().unwrap_or("");
+                            if !first_line.is_empty() && j < cols {
+                                out.push_str("\x1b[0;2;90m");
+                                last_style = None;
+                                for gch in first_line.chars() {
+                                    let gw = char_width(gch, j, tw);
+                                    if j + gw > cols {
+                                        break;
+                                    }
+                                    if gch == '\t' {
+                                        for _ in 0..gw {
+                                            out.push(' ');
+                                        }
+                                    } else {
+                                        out.push(gch);
+                                    }
+                                    j += gw;
+                                }
+                                out.push_str("\x1b[0m");
+                            }
+                        }
+                    }
+                }
             }
             if i >= win.top + win.rows || scan >= buf.len() {
                 break;
@@ -371,7 +401,16 @@ fn render_modeline(
     let lch = if is_current { '=' } else { '-' };
     let mch = if buf.modified { '*' } else { lch };
 
-    let line = format!("{}{} vmacs: {}{} {}", lch, mch, lch, lch, buf.display_name());
+    let cur_line = buf.text[..win.point.min(buf.len())]
+        .bytes()
+        .filter(|&b| b == b'\n')
+        .count()
+        + 1;
+    let ls = lnstart(buf, win.point);
+    let cur_col = buf.text[ls..win.point.min(buf.len())].chars().count() + 1;
+
+    let left_part = format!("{}{} vmacs: {}{} {}", lch, mch, lch, lch, buf.display_name());
+    let right_part = format!(" L{}:{} {}{}", cur_line, cur_col, lch, lch);
 
     let _ = write!(
         out,
@@ -379,19 +418,33 @@ fn render_modeline(
         win.top + win.rows + 1,
         win.left + 1
     );
+
+    let right_w = right_part.len();
+    let max_left = cols.saturating_sub(right_w);
     let mut written = 0;
-    for ch in line.chars() {
+
+    for ch in left_part.chars() {
         let w = char_width(ch, written, 4);
-        if written + w > cols {
+        if written + w > max_left {
             break;
         }
         out.push(ch);
         written += w;
     }
-    while written < cols {
-        out.push(lch);
-        written += 1;
+
+    if cols >= right_w {
+        while written < cols - right_w {
+            out.push(lch);
+            written += 1;
+        }
+        out.push_str(&right_part);
+    } else {
+        while written < cols {
+            out.push(lch);
+            written += 1;
+        }
     }
+
     if has_right_border {
         out.push_str("\x1b[0;90m│");
     }

@@ -7,7 +7,8 @@ use crate::display::{
     Window, char_width, dndn, lncolumn, lnstart, render_msgline, render_window, segstart, upup,
 };
 use crate::hilite::TabConfig;
-use crate::key::{Key, read_key};
+use crate::key::{Key, read_key, read_key_timeout};
+use crate::suggest::Suggester;
 use crate::term::Terminal;
 
 pub struct Editor {
@@ -22,6 +23,7 @@ pub struct Editor {
     scrap: String,
     msg: Option<String>,
     search_text: String,
+    suggester: Suggester,
     done: bool,
 }
 
@@ -42,6 +44,7 @@ impl Editor {
             scrap: String::new(),
             msg: None,
             search_text: String::new(),
+            suggester: Suggester::new(),
             done: false,
         };
 
@@ -62,12 +65,24 @@ impl Editor {
     }
 
     pub fn run(&mut self) {
+        let mut need_render = true;
         while !self.done {
-            self.render(None);
-            let Some(key) = read_key(&self.term) else {
+            if need_render {
+                self.render(None);
+                need_render = false;
+            }
+            let timeout = if self.suggester.is_active() { 50 } else { -1 };
+            let Some(key) = read_key_timeout(&self.term, timeout) else {
                 break;
             };
+            if key == Key::Timeout {
+                if self.suggester.poll() {
+                    need_render = true;
+                }
+                continue;
+            }
             self.handle_key(key);
+            need_render = true;
         }
     }
 
@@ -120,7 +135,12 @@ impl Editor {
             let buf_idx = self.buffers.iter().position(|b| b.id == buf_id).unwrap();
             let buf = &self.buffers[buf_idx];
             let is_cur = idx == self.cur_win;
-            render_window(&mut out, &mut self.windows[idx], buf, is_cur, cols);
+            let ghost = if is_cur {
+                self.suggester.ghost.as_deref()
+            } else {
+                None
+            };
+            render_window(&mut out, &mut self.windows[idx], buf, is_cur, cols, ghost);
         }
 
         if let Some((prompt_line, cursor_col)) = prompt_cursor {
@@ -163,6 +183,13 @@ impl Editor {
     }
 
     fn handle_key(&mut self, key: Key) {
+        if !matches!(key, Key::Char(_) | Key::Tab) {
+            if key == Key::Esc && self.suggester.ghost.is_some() {
+                self.suggester.clear();
+                return;
+            }
+            self.suggester.clear();
+        }
         match key {
             Key::Ctrl(b'a') | Key::Home => self.lnbegin(),
             Key::Ctrl(b'b') | Key::Left => self.left(),
@@ -184,6 +211,7 @@ impl Editor {
             Key::Ctrl(b'w') => self.copy_cut(true),
             Key::Ctrl(b'y') => self.paste(),
             Key::Ctrl(b'_') => self.undo(),
+            Key::Meta('_') => self.redo(),
             Key::Ctrl(b' ') => self.set_mark(),
             Key::Ctrl(b'x') => self.handle_ctrl_x(),
             Key::Meta('b') => self.word_left(),
@@ -193,7 +221,7 @@ impl Editor {
             Key::Meta('w') => self.copy_cut(false),
             Key::Meta('<') => self.top(),
             Key::Meta('>') => self.bottom(),
-            Key::Enter => self.insert_char('\n'),
+            Key::Enter => self.insert_newline(),
             Key::Tab => self.handle_tab(),
             Key::BackTab => self.handle_backtab(),
             Key::Char(ch) => self.insert_char(ch),
@@ -398,14 +426,62 @@ impl Editor {
             self.windows[self.cur_win].reframe = true;
         }
         self.adjust_other_windows(id, pt, delta);
+        self.suggester.on_edit(&self.buffers, id, new_pt);
+    }
+
+    fn insert_newline(&mut self) {
+        let id = self.cur_buf_id();
+        let pt = self.windows[self.cur_win].point;
+        let cfg = TabConfig::from_filename(self.buf(id).display_name());
+        let to_insert = {
+            let b = self.buf(id);
+            let ls = lnstart(b, pt);
+            let before = &b.text[ls..pt];
+            let base_indent: String = before
+                .chars()
+                .take_while(|&c| c == ' ' || c == '\t')
+                .collect();
+            let trimmed = before.trim_end();
+            let extra = if matches!(
+                trimmed.as_bytes().last(),
+                Some(b'{' | b'[' | b'(' | b':')
+            ) {
+                if cfg.hard_tab {
+                    "\t".to_string()
+                } else {
+                    " ".repeat(cfg.width)
+                }
+            } else {
+                String::new()
+            };
+            format!("\n{}{}", base_indent, extra)
+        };
+        let (new_pt, delta) = self.buf_mut(id).insert_str(pt, &to_insert, true);
+        self.windows[self.cur_win].point = new_pt;
+        self.windows[self.cur_win].mark = None;
+        if new_pt == self.buf(id).len() && new_pt >= self.windows[self.cur_win].epage {
+            self.windows[self.cur_win].reframe = true;
+        }
+        self.adjust_other_windows(id, pt, delta);
     }
 
     fn handle_tab(&mut self) {
         if let Some(mark) = self.windows[self.cur_win].mark {
             if mark != self.windows[self.cur_win].point {
+                self.suggester.clear();
                 self.indent_region(true);
                 return;
             }
+        }
+        if let Some(ghost) = self.suggester.ghost.take() {
+            self.suggester.clear();
+            let id = self.cur_buf_id();
+            let pt = self.windows[self.cur_win].point;
+            let (new_pt, delta) = self.buf_mut(id).insert_str(pt, &ghost, true);
+            self.windows[self.cur_win].point = new_pt;
+            self.windows[self.cur_win].mark = None;
+            self.adjust_other_windows(id, pt, delta);
+            return;
         }
         let id = self.cur_buf_id();
         let pt = self.windows[self.cur_win].point;
@@ -630,7 +706,8 @@ impl Editor {
 
     fn undo(&mut self) {
         let id = self.cur_buf_id();
-        if let Some((new_cursor, edit_pt, delta)) = self.buf_mut(id).undo() {
+        let cur_pt = self.windows[self.cur_win].point;
+        if let Some((new_cursor, edit_pt, delta)) = self.buf_mut(id).undo(cur_pt) {
             let w = &mut self.windows[self.cur_win];
             w.point = new_cursor;
             w.mark = None;
@@ -641,6 +718,23 @@ impl Editor {
             self.set_msg("Undo!");
         } else {
             self.set_msg("No further undo information");
+        }
+    }
+
+    fn redo(&mut self) {
+        let id = self.cur_buf_id();
+        let cur_pt = self.windows[self.cur_win].point;
+        if let Some((new_cursor, edit_pt, delta)) = self.buf_mut(id).redo(cur_pt) {
+            let w = &mut self.windows[self.cur_win];
+            w.point = new_cursor;
+            w.mark = None;
+            if w.point < w.page || w.point >= w.epage {
+                w.reframe = true;
+            }
+            self.adjust_other_windows(id, edit_pt, delta);
+            self.set_msg("Redo!");
+        } else {
+            self.set_msg("No further redo information");
         }
     }
 

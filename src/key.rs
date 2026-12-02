@@ -20,6 +20,7 @@ pub enum Key {
     PageUp,
     PageDown,
     Resize,
+    Timeout,
     Unknown,
 }
 
@@ -94,9 +95,13 @@ fn parse_escape(term: &Terminal) -> Key {
 }
 
 pub fn read_key(term: &Terminal) -> Option<Key> {
-    match term.read_byte(-1) {
+    read_key_timeout(term, -1)
+}
+
+pub fn read_key_timeout(term: &Terminal, timeout_ms: i32) -> Option<Key> {
+    match term.read_byte(timeout_ms) {
         ReadByte::Eof => None,
-        ReadByte::Timeout => Some(Key::Unknown),
+        ReadByte::Timeout => Some(Key::Timeout),
         ReadByte::Resized => Some(Key::Resize),
         ReadByte::Byte(b) => Some(match b {
             0x00 => Key::Ctrl(b' '),

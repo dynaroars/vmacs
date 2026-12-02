@@ -3,6 +3,7 @@ mod display;
 mod editor;
 mod hilite;
 mod key;
+mod suggest;
 mod term;
 
 use std::env;

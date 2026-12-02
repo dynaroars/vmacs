@@ -18,7 +18,10 @@ cargo build --release
 * **Fast & tiny:** ~350 KB stripped binary, zero `ncurses` dependency, single-flush ANSI rendering
 * **Split panes (Emacs windows):** Horizontal (`C-x 2`) and vertical (`C-x 3`) splits, focus switching (`C-x o`), close current (`C-x 0`) or others (`C-x 1`), with independent files or synchronized views of the same buffer
 * **Multi-buffer editing:** Open files (`C-x C-f` with Tab completion), insert files (`C-x i`), write-as (`C-x C-w`), switch buffers (`C-x b` with Tab completion and previous-buffer default), kill (`C-x k`)
-* **Per-buffer undo (`C-_` / `Ctrl+Shift+-`):** Coalescing undo stack with exact cursor and modified-flag restoration
+* **Per-buffer undo & redo (`C-_` / `M-_`):** Coalescing undo/redo stack with exact cursor and modified-flag restoration
+* **Auto-indent on `Enter`:** Preserves leading indentation and indents one extra level after `{`, `[`, `(`, `:`
+* **Line:Col modeline:** Live `L{line}:{col}` position indicator in every window's modeline
+* **Copilot-style ghost-text autosuggest:** Instant offline buffer-word completion in dim gray (`Tab` to accept, `ESC` to dismiss), plus optional non-blocking cloud AI completion when `GEMINI_API_KEY` or `OPENAI_API_KEY` is set (override model via `VMACS_AI_MODEL`)
 * **Live incremental search (`C-s`, `C-r`):** Searches as you type with highlighted matches, wrap-around, and `C-s C-s` recall
 * **Visual region selection:** Live reverse-video highlight after `C-SPC` (`C-g` to cancel), with `C-w` cut, `M-w` copy, `C-y` yank, and `Tab` / `Shift+Tab` block indent/unindent
 * **Language-aware tabs:** Soft tabs (4 spaces by default; 2 spaces in Markdown/YAML/JSON/JS/TS/CSS/HTML/Ruby; literal `\t` in `Makefile`/Go)
@@ -54,8 +57,10 @@ cargo build --release
     M-w           Copy region
     C-y           Yank (paste)
     C-_           Undo (Ctrl+Shift+-)
-    Tab           Soft tab (or indent selected region)
+    M-_           Redo (Alt+Shift+-)
+    Tab           Accept ghost suggestion, soft tab, or indent selected region
     Shift+Tab     Unindent current line (or selected region)
+    ESC           Dismiss ghost suggestion
     C-l           Redraw screen
 
 ### Search
