@@ -35,7 +35,7 @@ cargo build --release
 * **Language-aware tabs:** Soft tabs (4 spaces by default; 2 spaces in Markdown/YAML/JSON/JS/TS/CSS/HTML/Ruby; literal `\t` in `Makefile`/Go)
 * **File-type-aware syntax highlighting:** Markdown, LaTeX, Typst, Rust, C/C++/JS/TS/Go/Java/Zig, Python/Shell/TOML/YAML, and clean plain text
 * **LaTeX & Typst build/watch/preview (`C-c C-c`):** AUCTeX-style smart compile & PDF view (`latexmk`/`pdflatex`/`bibtex`/`clean` for `.tex` with `% !TEX root` & `TeX-master` support; `typst compile` and live background `typst watch` for `.typ`), non-blocking builds with `*TeX output*` / `*Typst output*` log buffer (`C-c C-l`), and detached PDF preview (`C-c C-v`; override viewer via `VMACS_PDF_VIEWER` or LaTeX engine via `VMACS_LATEX_CMD`)
-* **Auto-update on startup:** Checks the latest GitHub Release in the background, downloads and atomically replaces the binary if a newer version exists, and shows `"Updated vmacs to vX.Y.Z (restart to use)"` (set `VMACS_NO_AUTOUPDATE=1` to disable)
+* **Auto-update on startup:** Checks the latest rolling `master` build in the background (no GitHub API rate limit, no manual releases needed), downloads and atomically replaces the binary if a newer commit exists, and shows `"Updated vmacs to <sha> (restart to use)"` (set `VMACS_NO_AUTOUPDATE=1` to disable)
 * **Native UTF-8 support**
 
 ## Key Bindings

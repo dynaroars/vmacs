@@ -14,7 +14,7 @@ use std::process;
 fn main() {
     let arg = env::args().nth(1);
     if matches!(arg.as_deref(), Some("--version" | "-V")) {
-        println!("vmacs {}", update::VERSION);
+        println!("{}", update::version_string());
         return;
     }
     let mut ed = match editor::Editor::new(arg.as_deref()) {

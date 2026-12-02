@@ -26,7 +26,7 @@ case "$ARCH" in
 esac
 
 ASSET="vmacs-${OS}-${ARCH}"
-URL="https://github.com/${REPO}/releases/latest/download/${ASSET}"
+URL="https://github.com/${REPO}/releases/download/latest/${ASSET}"
 
 mkdir -p "$INSTALL_DIR"
 TMP="${INSTALL_DIR}/.vmacs.install.$$"

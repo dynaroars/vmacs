@@ -7,7 +7,17 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const GIT_SHA: &str = env!("VMACS_GIT_SHA");
+const COMMIT_TS: &str = env!("VMACS_COMMIT_TS");
 const REPO: &str = "dynaroars/vmacs";
+
+pub fn version_string() -> String {
+    if GIT_SHA.is_empty() || GIT_SHA == "unknown" {
+        format!("vmacs {}", VERSION)
+    } else {
+        format!("vmacs {} ({})", VERSION, GIT_SHA)
+    }
+}
 
 pub struct Updater {
     rx: Option<Receiver<String>>,
@@ -48,18 +58,12 @@ impl Updater {
 }
 
 fn check_and_update() -> Option<String> {
-    let api_url = format!("https://api.github.com/repos/{}/releases/latest", REPO);
+    let commit_url = format!(
+        "https://github.com/{}/releases/download/latest/COMMIT",
+        REPO
+    );
     let out = Command::new("curl")
-        .args([
-            "-fsSL",
-            "--max-time",
-            "4",
-            "-H",
-            "Accept: application/vnd.github+json",
-            "-H",
-            "User-Agent: vmacs",
-            &api_url,
-        ])
+        .args(["-fsSL", "--max-time", "4", "-H", "User-Agent: vmacs", &commit_url])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -69,15 +73,16 @@ fn check_and_update() -> Option<String> {
     }
 
     let body = String::from_utf8_lossy(&out.stdout);
-    let tag = extract_tag_name(&body)?;
-    if !is_newer(&tag, VERSION) {
+    let (remote_sha, remote_ts) = parse_commit_info(&body)?;
+    let local_ts: u64 = COMMIT_TS.parse().unwrap_or(0);
+    if !should_update(&remote_sha, remote_ts, GIT_SHA, local_ts) {
         return None;
     }
 
     let asset = format!("vmacs-{}-{}", env::consts::OS, env::consts::ARCH);
     let dl_url = format!(
-        "https://github.com/{}/releases/download/{}/{}",
-        REPO, tag, asset
+        "https://github.com/{}/releases/download/latest/{}",
+        REPO, asset
     );
 
     let exe_path = env::current_exe().ok()?.canonicalize().ok()?;
@@ -116,7 +121,7 @@ fn check_and_update() -> Option<String> {
         return None;
     }
 
-    Some(format!("Updated vmacs to {} (restart to use)", tag))
+    Some(format!("Updated vmacs to {} (restart to use)", remote_sha))
 }
 
 fn is_valid_binary(path: &Path) -> bool {
@@ -136,31 +141,21 @@ fn is_valid_binary(path: &Path) -> bool {
     )
 }
 
-fn parse_semver(s: &str) -> Option<(u64, u64, u64)> {
-    let s = s.trim().strip_prefix('v').unwrap_or(s.trim());
-    let s = s.split('-').next()?;
-    let mut parts = s.split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next().unwrap_or("0").parse().ok()?;
-    let patch = parts.next().unwrap_or("0").parse().ok()?;
-    Some((major, minor, patch))
-}
-
-fn is_newer(remote_tag: &str, current: &str) -> bool {
-    match (parse_semver(remote_tag), parse_semver(current)) {
-        (Some(r), Some(c)) => r > c,
-        _ => false,
+fn parse_commit_info(text: &str) -> Option<(String, u64)> {
+    let mut parts = text.split_whitespace();
+    let sha = parts.next()?;
+    let ts: u64 = parts.next()?.parse().ok()?;
+    if !(7..=40).contains(&sha.len()) || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
     }
+    Some((sha[..7].to_ascii_lowercase(), ts))
 }
 
-fn extract_tag_name(json: &str) -> Option<String> {
-    let key = "\"tag_name\"";
-    let pos = json.find(key)? + key.len();
-    let rest = &json[pos..];
-    let colon = rest.find(':')?;
-    let after = rest[colon + 1..].trim_start().strip_prefix('"')?;
-    let end = after.find('"')?;
-    Some(after[..end].to_string())
+fn should_update(remote_sha: &str, remote_ts: u64, local_sha: &str, local_ts: u64) -> bool {
+    if remote_sha.eq_ignore_ascii_case(local_sha) {
+        return false;
+    }
+    remote_ts > local_ts
 }
 
 #[cfg(test)]
@@ -168,16 +163,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_semver_compare() {
-        assert!(is_newer("v0.2.1", "0.2.0"));
-        assert!(is_newer("v1.0.0", "0.9.9"));
-        assert!(!is_newer("v0.2.0", "0.2.0"));
-        assert!(!is_newer("v0.1.9", "0.2.0"));
+    fn test_parse_commit_info() {
+        assert_eq!(
+            parse_commit_info("0b92643 1796230599\n"),
+            Some(("0b92643".to_string(), 1796230599))
+        );
+        assert_eq!(parse_commit_info("not-a-sha 123"), None);
+        assert_eq!(parse_commit_info("0b92643"), None);
     }
 
     #[test]
-    fn test_extract_tag() {
-        let sample = r#"{"id": 1, "tag_name": "v0.3.0", "name": "Release"}"#;
-        assert_eq!(extract_tag_name(sample).as_deref(), Some("v0.3.0"));
+    fn test_should_update() {
+        assert!(should_update("abcdef1", 200, "1234567", 100));
+        assert!(!should_update("1234567", 200, "1234567", 100));
+        assert!(!should_update("abcdef1", 100, "1234567", 200));
+        assert!(!should_update("abcdef1", 100, "1234567", 100));
     }
 }
