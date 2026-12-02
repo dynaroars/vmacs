@@ -1,5 +1,6 @@
 mod buffer;
 mod display;
+mod doc;
 mod editor;
 mod hilite;
 mod key;

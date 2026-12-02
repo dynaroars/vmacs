@@ -33,7 +33,8 @@ cargo build --release
 * **Live incremental search (`C-s`, `C-r`):** Searches as you type with highlighted matches, wrap-around, and `C-s C-s` recall
 * **Visual region selection:** Live reverse-video highlight after `C-SPC` (`C-g` to cancel), with `C-w` cut, `M-w` copy, `C-y` yank, and `Tab` / `Shift+Tab` block indent/unindent
 * **Language-aware tabs:** Soft tabs (4 spaces by default; 2 spaces in Markdown/YAML/JSON/JS/TS/CSS/HTML/Ruby; literal `\t` in `Makefile`/Go)
-* **File-type-aware syntax highlighting:** Markdown, Rust, C/C++/JS/TS/Go/Java/Zig, Python/Shell/TOML/YAML, and clean plain text
+* **File-type-aware syntax highlighting:** Markdown, LaTeX, Typst, Rust, C/C++/JS/TS/Go/Java/Zig, Python/Shell/TOML/YAML, and clean plain text
+* **LaTeX & Typst build/watch/preview (`C-c C-c`):** AUCTeX-style smart compile & PDF view (`latexmk`/`pdflatex`/`bibtex`/`clean` for `.tex` with `% !TEX root` & `TeX-master` support; `typst compile` and live background `typst watch` for `.typ`), non-blocking builds with `*TeX output*` / `*Typst output*` log buffer (`C-c C-l`), and detached PDF preview (`C-c C-v`; override viewer via `VMACS_PDF_VIEWER` or LaTeX engine via `VMACS_LATEX_CMD`)
 * **Auto-update on startup:** Checks the latest GitHub Release in the background, downloads and atomically replaces the binary if a newer version exists, and shows `"Updated vmacs to vX.Y.Z (restart to use)"` (set `VMACS_NO_AUTOUPDATE=1` to disable)
 * **Native UTF-8 support**
 
@@ -95,6 +96,13 @@ cargo build --release
     C-x 0         Delete current window
     C-x 1         Delete other windows
     C-x C-c       Exit (prompts if modified buffers exist)
+
+### LaTeX & Typst (`.tex`, `.typ`)
+
+    C-c C-c       Smart build/view prompt (auto-switches default to View after clean build; Tab completes commands)
+    C-c C-v       Open generated PDF in system viewer (or `VMACS_PDF_VIEWER`)
+    C-c C-w       Toggle live `typst watch` background compiler (for `.typ` files)
+    C-c C-l       Show `*TeX output*` / `*Typst output*` compiler log buffer
 
 ## License & Attribution
 

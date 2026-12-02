@@ -32,7 +32,7 @@ impl TabConfig {
                 hard_tab: true,
             },
             "md" | "markdown" | "yaml" | "yml" | "json" | "html" | "css" | "js" | "jsx"
-            | "ts" | "tsx" | "mjs" | "cjs" | "rb" => Self {
+            | "ts" | "tsx" | "mjs" | "cjs" | "rb" | "tex" | "ltx" | "typ" => Self {
                 width: 2,
                 hard_tab: false,
             },
@@ -48,6 +48,8 @@ impl TabConfig {
 pub enum Lang {
     Plain,
     Markdown,
+    LaTeX,
+    Typst,
     Rust,
     CLike,
     Script,
@@ -65,6 +67,8 @@ impl Lang {
         };
         match ext.as_str() {
             "md" | "markdown" => Lang::Markdown,
+            "tex" | "ltx" => Lang::LaTeX,
+            "typ" => Lang::Typst,
             "rs" => Lang::Rust,
             "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "js" | "mjs" | "cjs" | "ts"
             | "tsx" | "jsx" | "java" | "go" | "zig" | "cs" | "swift" | "kt" => Lang::CLike,
@@ -101,8 +105,8 @@ impl Token {
 
 fn scan_initial_block_state(lang: Lang, prefix: &str) -> bool {
     match lang {
-        Lang::Plain | Lang::Script => false,
-        Lang::Markdown => {
+        Lang::Plain | Lang::Script | Lang::LaTeX => false,
+        Lang::Markdown | Lang::Typst => {
             let mut in_fence = false;
             for line in prefix.split('\n') {
                 if line.trim_start().starts_with("```") {
@@ -171,6 +175,8 @@ pub fn highlight_slice(lang: Lang, full_text: &str, start: usize, end: usize) ->
 
         match lang {
             Lang::Markdown => highlight_markdown_line(line, out, &mut in_block),
+            Lang::LaTeX => highlight_latex_line(line, out),
+            Lang::Typst => highlight_typst_line(line, out, &mut in_block),
             Lang::Rust => highlight_code_line(line, out, &mut in_block, true),
             Lang::CLike => highlight_code_line(line, out, &mut in_block, false),
             Lang::Script => highlight_script_line(line, out),
@@ -593,4 +599,192 @@ fn is_script_keyword(w: &str) -> bool {
             | "with"
             | "yield"
     )
+}
+
+fn highlight_latex_line(line: &str, out: &mut [Token]) {
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+
+    while i < len {
+        // Comment: unescaped '%' to end of line
+        if bytes[i] == b'%' {
+            out[i..].fill(Token::Comment);
+            return;
+        }
+        // Control sequence: \command or \<symbol>
+        if bytes[i] == b'\\' {
+            let start = i;
+            i += 1;
+            if i < len && bytes[i].is_ascii_alphabetic() {
+                while i < len && (bytes[i].is_ascii_alphabetic() || bytes[i] == b'*') {
+                    i += 1;
+                }
+                let cmd = &line[start..i];
+                let tok = if matches!(
+                    cmd,
+                    "\\part"
+                        | "\\part*"
+                        | "\\chapter"
+                        | "\\chapter*"
+                        | "\\section"
+                        | "\\section*"
+                        | "\\subsection"
+                        | "\\subsection*"
+                        | "\\subsubsection"
+                        | "\\subsubsection*"
+                        | "\\paragraph"
+                        | "\\title"
+                ) {
+                    Token::Heading
+                } else {
+                    Token::Keyword
+                };
+                out[start..i].fill(tok);
+            } else if i < len {
+                // Escaped single char like \%, \$, \\, \{
+                i += 1;
+                out[start..i].fill(Token::Keyword);
+            } else {
+                out[start] = Token::Keyword;
+            }
+            continue;
+        }
+        // Inline/display math: $...$ or $$...$$
+        if bytes[i] == b'$' {
+            let start = i;
+            let dbl = i + 1 < len && bytes[i + 1] == b'$';
+            i += if dbl { 2 } else { 1 };
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                } else if bytes[i] == b'$' {
+                    if dbl && i + 1 < len && bytes[i + 1] == b'$' {
+                        i += 2;
+                        break;
+                    } else if !dbl {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            out[start..i].fill(Token::Number);
+            continue;
+        }
+        i += 1;
+    }
+}
+
+fn highlight_typst_line(line: &str, out: &mut [Token], in_fence: &mut bool) {
+    let trimmed = line.trim_start();
+    if trimmed.starts_with("```") {
+        *in_fence = !*in_fence;
+        out.fill(Token::Code);
+        return;
+    }
+    if *in_fence {
+        out.fill(Token::Code);
+        return;
+    }
+    // Typst headings: = Heading, == Subheading, etc.
+    if trimmed.starts_with('=') {
+        let eqs = trimmed.bytes().take_while(|&b| b == b'=').count();
+        if eqs >= 1 && trimmed.as_bytes().get(eqs).is_some_and(|&b| b == b' ') {
+            out.fill(Token::Heading);
+            return;
+        }
+    }
+
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+
+    while i < len {
+        // Line comment: //
+        if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            out[i..].fill(Token::Comment);
+            return;
+        }
+        // Inline block comment: /* ... */
+        if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            let start = i;
+            i += 2;
+            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            if i + 1 < len {
+                i += 2;
+            } else {
+                i = len;
+            }
+            out[start..i].fill(Token::Comment);
+            continue;
+        }
+        // Inline raw code: `...`
+        if bytes[i] == b'`' {
+            let start = i;
+            i += 1;
+            while i < len && bytes[i] != b'`' {
+                i += 1;
+            }
+            if i < len {
+                i += 1;
+            }
+            out[start..i].fill(Token::Code);
+            continue;
+        }
+        // Math span: $...$
+        if bytes[i] == b'$' {
+            let start = i;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                } else if bytes[i] == b'$' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            out[start..i].fill(Token::Number);
+            continue;
+        }
+        // String literal: "..."
+        if bytes[i] == b'"' {
+            let start = i;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                } else if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            out[start..i].fill(Token::String);
+            continue;
+        }
+        // Code expression / keyword: #ident (e.g. #set, #show, #let, #import, #figure)
+        if bytes[i] == b'#' {
+            let start = i;
+            i += 1;
+            while i < len
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'-')
+            {
+                i += 1;
+            }
+            if i > start + 1 {
+                out[start..i].fill(Token::Keyword);
+            }
+            continue;
+        }
+        i += 1;
+    }
 }
