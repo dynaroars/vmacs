@@ -19,6 +19,7 @@ pub struct Editor {
     next_buf_id: usize,
     windows: Vec<Window>,
     cur_win: usize,
+    last_buf_id: Option<usize>,
     scrap: String,
     msg: Option<String>,
     search_text: String,
@@ -38,6 +39,7 @@ impl Editor {
             next_buf_id: 1,
             windows: Vec::new(),
             cur_win: 0,
+            last_buf_id: None,
             scrap: String::new(),
             msg: None,
             search_text: String::new(),
@@ -55,7 +57,8 @@ impl Editor {
             ed.create_buffer("*scratch*".to_string(), None)
         };
 
-        ed.windows.push(Window::new(buf_id, 0, rows.saturating_sub(2)));
+        ed.windows
+            .push(Window::new(buf_id, 0, 0, rows.saturating_sub(2), cols));
         Ok(ed)
     }
 
@@ -129,7 +132,7 @@ impl Editor {
             let msg = self.msg.take().unwrap_or_default();
             render_msgline(&mut out, rows, cols, &msg);
             let w = &self.windows[self.cur_win];
-            let _ = write!(out, "\x1b[{};{}H\x1b[?25h", w.row + 1, w.col + 1);
+            let _ = write!(out, "\x1b[{};{}H\x1b[?25h", w.row + 1, w.left + w.col + 1);
         }
 
         self.term.write_str(&out);
@@ -167,6 +170,10 @@ impl Editor {
             Key::Ctrl(b'd') | Key::Delete => self.delete_char(),
             Key::Ctrl(b'e') | Key::End => self.lnend(),
             Key::Ctrl(b'f') | Key::Right => self.right(),
+            Key::Ctrl(b'g') => {
+                self.windows[self.cur_win].mark = None;
+                self.set_msg("Quit");
+            }
             Key::Backspace => self.backspace(),
             Key::Ctrl(b'k') => self.kill_to_eol(),
             Key::Ctrl(b'l') => {} // full redraw happens automatically
@@ -209,9 +216,12 @@ impl Editor {
             return;
         };
         match k {
+            Key::Char('0') => self.delete_window(),
             Key::Char('1') => self.delete_other_windows(),
-            Key::Char('2') => self.split_window(),
+            Key::Char('2') => self.split_window_below(),
+            Key::Char('3') => self.split_window_right(),
             Key::Char('o') => self.next_window(),
+            Key::Char('b') => self.switch_buffer_cmd(),
             Key::Char('=') => self.show_pos(),
             Key::Char('i') => self.insert_file_cmd(),
             Key::Char('k') => self.kill_buffer(),
@@ -248,7 +258,7 @@ impl Editor {
         let id = self.cur_buf_id();
         let pt = self.windows[self.cur_win].point;
         let col = self.windows[self.cur_win].col;
-        let cols = self.cols;
+        let cols = self.windows[self.cur_win].cols;
         let np = {
             let b = self.buf(id);
             lncolumn(b, upup(b, pt, cols), col)
@@ -260,7 +270,7 @@ impl Editor {
         let id = self.cur_buf_id();
         let pt = self.windows[self.cur_win].point;
         let col = self.windows[self.cur_win].col;
-        let cols = self.cols;
+        let cols = self.windows[self.cur_win].cols;
         let np = {
             let b = self.buf(id);
             lncolumn(b, dndn(b, pt, cols), col)
@@ -271,7 +281,7 @@ impl Editor {
     fn lnbegin(&mut self) {
         let id = self.cur_buf_id();
         let pt = self.windows[self.cur_win].point;
-        let cols = self.cols;
+        let cols = self.windows[self.cur_win].cols;
         let np = {
             let b = self.buf(id);
             segstart(b, lnstart(b, pt), pt, cols)
@@ -282,7 +292,7 @@ impl Editor {
     fn lnend(&mut self) {
         let id = self.cur_buf_id();
         let pt = self.windows[self.cur_win].point;
-        let cols = self.cols;
+        let cols = self.windows[self.cur_win].cols;
         let np = {
             let b = self.buf(id);
             if pt >= b.len() {
@@ -344,7 +354,7 @@ impl Editor {
         let id = self.cur_buf_id();
         let epage = self.windows[self.cur_win].epage;
         let row_offset = self.windows[self.cur_win].row - self.windows[self.cur_win].top;
-        let cols = self.cols;
+        let cols = self.windows[self.cur_win].cols;
         let (new_page, end) = {
             let b = self.buf(id);
             (upup(b, epage, cols), b.len())
@@ -361,7 +371,7 @@ impl Editor {
     fn page_up(&mut self) {
         let id = self.cur_buf_id();
         let rows = self.windows[self.cur_win].rows;
-        let cols = self.cols;
+        let cols = self.windows[self.cur_win].cols;
         for _ in 0..rows.saturating_sub(1) {
             let page = self.windows[self.cur_win].page;
             let new_page = upup(self.buf(id), page, cols);
@@ -391,6 +401,7 @@ impl Editor {
         let pt = self.windows[self.cur_win].point;
         let (new_pt, delta) = self.buf_mut(id).insert_char(pt, ch);
         self.windows[self.cur_win].point = new_pt;
+        self.windows[self.cur_win].mark = None;
         if new_pt == self.buf(id).len() && new_pt >= self.windows[self.cur_win].epage {
             self.windows[self.cur_win].reframe = true;
         }
@@ -406,6 +417,7 @@ impl Editor {
         let prev = self.buf(id).prev_char_boundary(pt);
         let (_, delta) = self.buf_mut(id).delete_range(prev, pt, pt);
         self.windows[self.cur_win].point = prev;
+        self.windows[self.cur_win].mark = None;
         self.adjust_other_windows(id, prev, delta);
     }
 
@@ -417,6 +429,7 @@ impl Editor {
             return;
         }
         let (_, delta) = self.buf_mut(id).delete_range(pt, next, pt);
+        self.windows[self.cur_win].mark = None;
         self.adjust_other_windows(id, pt, delta);
     }
 
@@ -488,20 +501,16 @@ impl Editor {
         let text = self.scrap.clone();
         let (new_pt, delta) = self.buf_mut(id).insert_str(pt, &text, true);
         self.windows[self.cur_win].point = new_pt;
+        self.windows[self.cur_win].mark = None;
         self.adjust_other_windows(id, pt, delta);
     }
 
     fn undo(&mut self) {
         let id = self.cur_buf_id();
         if let Some((new_cursor, edit_pt, delta)) = self.buf_mut(id).undo() {
-            let end = self.buf(id).len();
             let w = &mut self.windows[self.cur_win];
             w.point = new_cursor;
-            if let Some(m) = w.mark {
-                if m > end {
-                    w.mark = None;
-                }
-            }
+            w.mark = None;
             if w.point < w.page || w.point >= w.epage {
                 w.reframe = true;
             }
@@ -636,6 +645,9 @@ impl Editor {
 
     fn switch_window_buffer(&mut self, new_buf_id: usize) {
         let old_id = self.windows[self.cur_win].buf_id;
+        if old_id != new_buf_id {
+            self.last_buf_id = Some(old_id);
+        }
         let old_pt = self.windows[self.cur_win].point;
         let old_page = self.windows[self.cur_win].page;
         let old_mark = self.windows[self.cur_win].mark;
@@ -725,6 +737,86 @@ impl Editor {
         self.switch_window_buffer(next_id);
     }
 
+    fn switch_buffer_cmd(&mut self) {
+        let cur_id = self.cur_buf_id();
+        let default_id = self
+            .last_buf_id
+            .filter(|&id| id != cur_id && self.buffers.iter().any(|b| b.id == id))
+            .or_else(|| {
+                self.buffers
+                    .iter()
+                    .find(|b| b.id != cur_id)
+                    .map(|b| b.id)
+            })
+            .unwrap_or(cur_id);
+        let default_name = self.buf(default_id).display_name().to_string();
+        let prompt = format!("Switch to buffer (default {}): ", default_name);
+
+        let mut buf = String::new();
+        let mut matches: Vec<String> = Vec::new();
+        let mut match_idx: usize = 0;
+        let mut last_was_tab = false;
+
+        let chosen = loop {
+            let line = format!("{}{}", prompt, buf);
+            self.render(Some((&line, line.len())));
+            let Some(k) = read_key(&self.term) else {
+                return;
+            };
+            match k {
+                Key::Enter => {
+                    break if buf.is_empty() {
+                        default_name
+                    } else {
+                        buf
+                    };
+                }
+                Key::Ctrl(b'g') | Key::Esc => {
+                    self.set_msg("Quit");
+                    return;
+                }
+                Key::Backspace => {
+                    buf.pop();
+                    last_was_tab = false;
+                }
+                Key::Ctrl(b'u') => {
+                    buf.clear();
+                    last_was_tab = false;
+                }
+                Key::Tab => {
+                    if !last_was_tab {
+                        matches = self
+                            .buffers
+                            .iter()
+                            .map(|b| b.display_name().to_string())
+                            .filter(|name| name.starts_with(&buf))
+                            .collect();
+                        match_idx = 0;
+                    }
+                    if !matches.is_empty() {
+                        buf = matches[match_idx].clone();
+                        match_idx = (match_idx + 1) % matches.len();
+                    }
+                    last_was_tab = true;
+                }
+                Key::Char(ch) => {
+                    buf.push(ch);
+                    last_was_tab = false;
+                }
+                _ => {
+                    last_was_tab = false;
+                }
+            }
+        };
+
+        let target_id = if let Some(id) = self.find_buffer_id(&chosen) {
+            id
+        } else {
+            self.create_buffer(chosen, None)
+        };
+        self.switch_window_buffer(target_id);
+    }
+
     fn kill_buffer(&mut self) {
         let kill_id = self.cur_buf_id();
         if self.buffers.len() == 1 && self.buf(kill_id).display_name() == "*scratch*" {
@@ -792,7 +884,7 @@ impl Editor {
 
     // --- Windows ---
 
-    fn split_window(&mut self) {
+    fn split_window_below(&mut self) {
         let cur = &self.windows[self.cur_win];
         if cur.rows < 3 {
             self.set_msg(format!("Cannot split a {} line window", cur.rows));
@@ -800,12 +892,91 @@ impl Editor {
         }
         let ntru = (cur.rows - 1) / 2;
         let ntrl = (cur.rows - 1) - ntru;
-        let mut new_w = Window::new(cur.buf_id, cur.top + ntru + 1, ntrl);
+        let mut new_w = Window::new(cur.buf_id, cur.top + ntru + 1, cur.left, ntrl, cur.cols);
         new_w.point = cur.point;
         new_w.page = cur.page;
         new_w.mark = cur.mark;
         self.windows[self.cur_win].rows = ntru;
         self.windows.insert(self.cur_win + 1, new_w);
+    }
+
+    fn split_window_right(&mut self) {
+        let cur = &self.windows[self.cur_win];
+        if cur.cols < 7 {
+            self.set_msg(format!("Cannot split a {} column window", cur.cols));
+            return;
+        }
+        let left_cols = (cur.cols - 1) / 2;
+        let right_cols = (cur.cols - 1) - left_cols;
+        let mut new_w = Window::new(
+            cur.buf_id,
+            cur.top,
+            cur.left + left_cols + 1,
+            cur.rows,
+            right_cols,
+        );
+        new_w.point = cur.point;
+        new_w.page = cur.page;
+        new_w.mark = cur.mark;
+        new_w.reframe = true;
+        self.windows[self.cur_win].cols = left_cols;
+        self.windows[self.cur_win].reframe = true;
+        self.windows.insert(self.cur_win + 1, new_w);
+    }
+
+    fn delete_window(&mut self) {
+        if self.windows.len() == 1 {
+            self.set_msg("Attempt to delete sole ordinary window");
+            return;
+        }
+        let dead = self.windows.remove(self.cur_win);
+        let mut merged = false;
+
+        // Try merging with a neighbor sharing an exact vertical or horizontal edge
+        for w in &mut self.windows {
+            if w.top == dead.top && w.rows == dead.rows {
+                if w.left + w.cols + 1 == dead.left {
+                    w.cols += dead.cols + 1;
+                    w.reframe = true;
+                    merged = true;
+                    break;
+                } else if dead.left + dead.cols + 1 == w.left {
+                    w.left = dead.left;
+                    w.cols += dead.cols + 1;
+                    w.reframe = true;
+                    merged = true;
+                    break;
+                }
+            } else if w.left == dead.left && w.cols == dead.cols {
+                if w.top + w.rows + 1 == dead.top {
+                    w.rows += dead.rows + 1;
+                    w.reframe = true;
+                    merged = true;
+                    break;
+                } else if dead.top + dead.rows + 1 == w.top {
+                    w.top = dead.top;
+                    w.rows += dead.rows + 1;
+                    w.reframe = true;
+                    merged = true;
+                    break;
+                }
+            }
+        }
+
+        if !merged {
+            // Fallback for nested T-splits: give remaining window full screen if 1 left
+            if self.windows.len() == 1 {
+                self.windows[0].top = 0;
+                self.windows[0].left = 0;
+                self.windows[0].rows = self.rows.saturating_sub(2);
+                self.windows[0].cols = self.cols;
+                self.windows[0].reframe = true;
+            }
+        }
+
+        if self.cur_win >= self.windows.len() {
+            self.cur_win = self.windows.len() - 1;
+        }
     }
 
     fn next_window(&mut self) {
@@ -819,7 +990,10 @@ impl Editor {
         }
         let mut w = self.windows.remove(self.cur_win);
         w.top = 0;
+        w.left = 0;
         w.rows = self.rows.saturating_sub(2);
+        w.cols = self.cols;
+        w.reframe = true;
         self.windows.clear();
         self.windows.push(w);
         self.cur_win = 0;
@@ -829,10 +1003,11 @@ impl Editor {
         let (rows, cols) = self.term.size();
         self.rows = rows;
         self.cols = cols;
-        // Keep current window full screen on resize (matches Atto)
         let mut w = self.windows.remove(self.cur_win);
         w.top = 0;
+        w.left = 0;
         w.rows = rows.saturating_sub(2);
+        w.cols = cols;
         w.reframe = true;
         self.windows.clear();
         self.windows.push(w);

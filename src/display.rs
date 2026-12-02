@@ -1,7 +1,7 @@
 use std::fmt::Write;
 
 use crate::buffer::Buffer;
-use crate::hilite::{Highlighter, Token};
+use crate::hilite::{Lang, Token, highlight_slice};
 
 unsafe extern "C" {
     fn wcwidth(c: libc::wchar_t) -> libc::c_int;
@@ -10,7 +10,9 @@ unsafe extern "C" {
 pub struct Window {
     pub buf_id: usize,
     pub top: usize,
+    pub left: usize,
     pub rows: usize,
+    pub cols: usize,
     pub point: usize,
     pub mark: Option<usize>,
     pub page: usize,
@@ -21,11 +23,13 @@ pub struct Window {
 }
 
 impl Window {
-    pub fn new(buf_id: usize, top: usize, rows: usize) -> Self {
+    pub fn new(buf_id: usize, top: usize, left: usize, rows: usize, cols: usize) -> Self {
         Self {
             buf_id,
             top,
+            left,
             rows,
+            cols,
             point: 0,
             mark: None,
             page: 0,
@@ -146,13 +150,26 @@ fn reframe_window(win: &mut Window, buf: &Buffer, cols: usize) {
     win.page = page;
 }
 
+fn finish_line(out: &mut String, j: usize, win_cols: usize, has_right_border: bool) {
+    out.push_str("\x1b[0m");
+    for _ in j..win_cols {
+        out.push(' ');
+    }
+    if has_right_border {
+        out.push_str("\x1b[0;90m│\x1b[0m");
+    }
+}
+
 pub fn render_window(
     out: &mut String,
     win: &mut Window,
     buf: &Buffer,
     is_current: bool,
-    cols: usize,
+    total_cols: usize,
 ) {
+    let cols = win.cols.max(1);
+    let has_right_border = win.left + win.cols < total_cols;
+
     win.point = buf.clamp_boundary(win.point);
     win.page = buf.clamp_boundary(win.page);
 
@@ -164,18 +181,38 @@ pub fn render_window(
         reframe_window(win, buf, cols);
     }
 
+    let lang = Lang::from_filename(buf.display_name());
+    let region = if is_current {
+        win.mark.and_then(|m| {
+            let m = buf.clamp_boundary(m);
+            if m != win.point {
+                Some((m.min(win.point), m.max(win.point)))
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+
     for attempt in 0..2 {
         let start_out_len = out.len();
-        let mut hl = Highlighter::new();
-        hl.scan_to(&buf.text, win.page);
+        let hl_start = lnstart(buf, win.page);
+        let approx_end = (win.page + win.rows * cols * 4 + 256).min(buf.len());
+        let hl_end = buf.clamp_boundary(approx_end);
+        let hl_end = match buf.text[hl_end..].find('\n') {
+            Some(rel) => hl_end + rel + 1,
+            None => buf.len(),
+        };
+        let tokens = highlight_slice(lang, &buf.text, hl_start, hl_end);
 
         let mut i = win.top;
         let mut j = 0usize;
         let mut scan = win.page;
         let mut found_point = false;
-        let mut last_tok: Option<Token> = None;
+        let mut last_style: Option<(Token, bool)> = None;
 
-        let _ = write!(out, "\x1b[{};1H", i + 1);
+        let _ = write!(out, "\x1b[{};{}H", i + 1, win.left + 1);
 
         loop {
             if scan == win.point {
@@ -189,20 +226,31 @@ pub fn render_window(
 
             let ch = buf.char_at(scan).unwrap();
             let ch_len = ch.len_utf8();
-            let next_byte = buf.text.as_bytes().get(scan + 1).copied().unwrap_or(0);
+            let in_reg = region.is_some_and(|(s, e)| scan >= s && scan < e);
+            let tok = tokens
+                .get(scan.saturating_sub(hl_start))
+                .copied()
+                .unwrap_or(Token::Default);
 
             if ch != '\r' {
                 if ch == '\n' {
-                    let _ = hl.step(b'\n', next_byte);
-                    out.push_str("\x1b[0m\x1b[K");
-                    last_tok = None;
+                    if in_reg && j < cols {
+                        out.push_str("\x1b[0;7m ");
+                        j += 1;
+                    }
+                    finish_line(out, j, cols, has_right_border);
+                    last_style = None;
                     i += 1;
                     j = 0;
                     if i < win.top + win.rows {
-                        let _ = write!(out, "\x1b[{};1H", i + 1);
+                        let _ = write!(out, "\x1b[{};{}H", i + 1, win.left + 1);
                     }
                 } else if ch == '\t' {
-                    let _ = hl.step(b'\t', next_byte);
+                    let style = (Token::Default, in_reg);
+                    if last_style != Some(style) {
+                        out.push_str(if in_reg { "\x1b[0;7m" } else { "\x1b[0m" });
+                        last_style = Some(style);
+                    }
                     let spaces = 8 - (j & 7);
                     for _ in 0..spaces {
                         if j >= cols {
@@ -212,62 +260,54 @@ pub fn render_window(
                         j += 1;
                     }
                 } else if (ch as u32) < 0x20 || ch == '\x7f' {
-                    let _ = hl.step(ch as u8, next_byte);
-                    if last_tok != Some(Token::Symbol) {
-                        out.push_str(Token::Symbol.ansi());
-                        last_tok = Some(Token::Symbol);
-                    }
                     let ctrl_ch = if ch == '\x7f' { '?' } else { ((ch as u8) + b'@') as char };
-                    if j + 2 <= cols {
-                        out.push('^');
-                        out.push(ctrl_ch);
-                        j += 2;
-                    } else {
-                        out.push_str("\x1b[0m\x1b[K");
-                        last_tok = None;
-                        i += 1;
-                        j = 0;
-                        if i < win.top + win.rows {
-                            let _ = write!(out, "\x1b[{};1H", i + 1);
-                        }
-                        continue;
-                    }
-                } else {
-                    let w = char_width(ch, j);
-                    if j + w > cols && j > 0 {
-                        out.push_str("\x1b[0m\x1b[K");
-                        last_tok = None;
+                    if j + 2 > cols && j > 0 {
+                        finish_line(out, j, cols, has_right_border);
+                        last_style = None;
                         i += 1;
                         j = 0;
                         if i >= win.top + win.rows {
                             break;
                         }
-                        let _ = write!(out, "\x1b[{};1H", i + 1);
+                        let _ = write!(out, "\x1b[{};{}H", i + 1, win.left + 1);
+                    }
+                    let style = (Token::Keyword, in_reg);
+                    if last_style != Some(style) {
+                        out.push_str(if in_reg { "\x1b[0;7m" } else { Token::Keyword.ansi() });
+                        last_style = Some(style);
+                    }
+                    out.push('^');
+                    out.push(ctrl_ch);
+                    j += 2;
+                } else {
+                    let w = char_width(ch, j);
+                    if j + w > cols && j > 0 {
+                        finish_line(out, j, cols, has_right_border);
+                        last_style = None;
+                        i += 1;
+                        j = 0;
+                        if i >= win.top + win.rows {
+                            break;
+                        }
+                        let _ = write!(out, "\x1b[{};{}H", i + 1, win.left + 1);
                     }
 
-                    let tok = if ch.is_ascii() {
-                        hl.step(ch as u8, next_byte)
-                    } else {
-                        for b in buf.text.as_bytes()[scan..scan + ch_len].iter() {
-                            hl.step(*b, 0);
-                        }
-                        Token::Default
-                    };
-                    if last_tok != Some(tok) {
-                        out.push_str(tok.ansi());
-                        last_tok = Some(tok);
+                    let style = (tok, in_reg);
+                    if last_style != Some(style) {
+                        out.push_str(if in_reg { "\x1b[0;7m" } else { tok.ansi() });
+                        last_style = Some(style);
                     }
                     out.push(ch);
                     j += w;
                 }
 
                 if j >= cols {
-                    out.push_str("\x1b[0m\x1b[K");
-                    last_tok = None;
+                    finish_line(out, j, cols, has_right_border);
+                    last_style = None;
                     i += 1;
                     j = 0;
                     if i < win.top + win.rows {
-                        let _ = write!(out, "\x1b[{};1H", i + 1);
+                        let _ = write!(out, "\x1b[{};{}H", i + 1, win.left + 1);
                     }
                 }
             }
@@ -284,14 +324,17 @@ pub fn render_window(
         }
 
         // Clear remaining lines in window
-        out.push_str("\x1b[0m\x1b[K");
-        for k in (i + 1)..(win.top + win.rows) {
-            let _ = write!(out, "\x1b[{};1H\x1b[K", k + 1);
+        if i < win.top + win.rows {
+            finish_line(out, j, cols, has_right_border);
+            for k in (i + 1)..(win.top + win.rows) {
+                let _ = write!(out, "\x1b[{};{}H", k + 1, win.left + 1);
+                finish_line(out, 0, cols, has_right_border);
+            }
         }
         break;
     }
 
-    render_modeline(out, win, buf, is_current, cols);
+    render_modeline(out, win, buf, is_current, cols, has_right_border);
 }
 
 fn render_modeline(
@@ -300,6 +343,7 @@ fn render_modeline(
     buf: &Buffer,
     is_current: bool,
     cols: usize,
+    has_right_border: bool,
 ) {
     let lch = if is_current { '=' } else { '-' };
     let mch = if buf.modified { '*' } else { lch };
@@ -315,7 +359,12 @@ fn render_modeline(
         buf.display_name()
     );
 
-    let _ = write!(out, "\x1b[{};1H\x1b[0;30;47m", win.top + win.rows + 1);
+    let _ = write!(
+        out,
+        "\x1b[{};{}H\x1b[0;30;47m",
+        win.top + win.rows + 1,
+        win.left + 1
+    );
     let mut written = 0;
     for ch in line.chars() {
         let w = char_width(ch, written);
@@ -328,6 +377,9 @@ fn render_modeline(
     while written < cols {
         out.push(lch);
         written += 1;
+    }
+    if has_right_border {
+        out.push_str("\x1b[0;90m│");
     }
     out.push_str("\x1b[0m");
 }

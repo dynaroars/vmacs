@@ -61,11 +61,14 @@ cargo build --release
     ^X^W  Write current buffer to disk. Type in a new filename at the prompt to
     ^Xi   Insert file at point
     ^X=   Show Character at position
+    ^Xb   switch-to-buffer (Tab to complete, Enter for previous buffer)
     ^X^N  next-buffer
     ^Xn   next-buffer
     ^Xk   kill-buffer
+    ^X0   delete-window
     ^X1   delete-other-windows
-    ^X2   split-window
+    ^X2   split-window-below
+    ^X3   split-window-right
     ^Xo   other-window
 
     Home  Beginning-of-line
