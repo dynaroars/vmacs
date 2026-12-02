@@ -21,8 +21,6 @@ cargo build --release
 ./target/release/vmacs [filename]
 ```
 
-
-
 ## Features
 
 * **Fast & tiny:** ~350 KB stripped binary, zero `ncurses` dependency, single-flush ANSI rendering
@@ -55,7 +53,7 @@ cargo build --release
     M-v / PgUp    Page up
     M-<           Beginning of buffer
     M->           End of buffer
-    M-g           Goto line
+    C-c g / M-g   Goto line
 
 ### Editing & Region
 

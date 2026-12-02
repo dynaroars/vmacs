@@ -210,6 +210,7 @@ impl Editor {
         match key {
             Key::Ctrl(b'a') | Key::Home => self.lnbegin(),
             Key::Ctrl(b'b') | Key::Left => self.left(),
+            Key::Ctrl(b'c') => self.handle_ctrl_c(),
             Key::Ctrl(b'd') | Key::Delete => self.delete_char(),
             Key::Ctrl(b'e') | Key::End => self.lnend(),
             Key::Ctrl(b'f') | Key::Right => self.right(),
@@ -251,6 +252,20 @@ impl Editor {
             Key::BackTab => self.handle_backtab(),
             Key::Char(ch) => self.insert_char(ch),
             Key::Resize => self.resize(),
+            _ => {
+                self.term.flush_input();
+                self.set_msg("Not bound");
+            }
+        }
+    }
+
+    fn handle_ctrl_c(&mut self) {
+        let Some(k) = read_key(&self.term) else {
+            return;
+        };
+        match k {
+            Key::Char('g') => self.goto_line(),
+            Key::Ctrl(b'g') => self.set_msg("Quit"),
             _ => {
                 self.term.flush_input();
                 self.set_msg("Not bound");
