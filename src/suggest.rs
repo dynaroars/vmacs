@@ -21,7 +21,7 @@ impl Provider {
             if !key.is_empty() {
                 return Provider::Gemini {
                     key,
-                    model: model_override.unwrap_or_else(|| "gemini-2.5-flash".to_string()),
+                    model: model_override.unwrap_or_else(|| "gemini-3.5-flash-lite".to_string()),
                 };
             }
         }
@@ -159,7 +159,7 @@ impl Suggester {
                 call_openai(&key, &model, &p.filename, &p.prefix, &p.suffix)
             };
             if let Some(text) = result {
-                let cleaned = clean_completion(&text);
+                let cleaned = clean_completion(&text, &p.prefix);
                 if !cleaned.is_empty() {
                     let _ = tx.send((p.req_id, cleaned));
                 }
@@ -251,11 +251,23 @@ fn call_gemini(key: &str, model: &str, filename: &str, prefix: &str, suffix: &st
         json_escape(&prompt)
     );
     let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
-        model, key
+        "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
+        model
     );
+    let key_hdr = format!("x-goog-api-key: {}", key);
     let out = Command::new("curl")
-        .args(["-sS", "--max-time", "4", "-H", "Content-Type: application/json", "-d", &body, &url])
+        .args([
+            "-sS",
+            "--max-time",
+            "6",
+            "-H",
+            "Content-Type: application/json",
+            "-H",
+            &key_hdr,
+            "-d",
+            &body,
+            &url,
+        ])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -299,7 +311,7 @@ fn call_openai(key: &str, model: &str, filename: &str, prefix: &str, suffix: &st
     extract_json_string_field(&resp, "\"content\"")
 }
 
-fn clean_completion(s: &str) -> String {
+fn clean_completion(s: &str, prefix: &str) -> String {
     let mut t = s.trim_end_matches(['\r', '\n']);
     if let Some(rest) = t.strip_prefix("```") {
         if let Some(nl) = rest.find('\n') {
@@ -309,8 +321,16 @@ fn clean_completion(s: &str) -> String {
             t = stripped.trim_end_matches(['\r', '\n']);
         }
     }
-    // Keep at most the first line for clean single-line ghost preview
-    t.split('\n').next().unwrap_or("").to_string()
+    // Keep first non-empty line for clean single-line ghost preview
+    let mut line = t.split('\n').next().unwrap_or("");
+    // Strip duplicated leading indentation already present on the current line
+    let cur_line = prefix.rsplit('\n').next().unwrap_or("");
+    if !cur_line.is_empty() && cur_line.chars().all(|c| c == ' ' || c == '\t') {
+        if let Some(stripped) = line.strip_prefix(cur_line) {
+            line = stripped;
+        }
+    }
+    line.to_string()
 }
 
 fn json_escape(s: &str) -> String {

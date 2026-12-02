@@ -463,6 +463,7 @@ impl Editor {
             self.windows[self.cur_win].reframe = true;
         }
         self.adjust_other_windows(id, pt, delta);
+        self.suggester.on_edit(&self.buffers, id, new_pt);
     }
 
     fn handle_tab(&mut self) {
