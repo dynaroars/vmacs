@@ -4,8 +4,9 @@ use std::path::Path;
 
 use crate::buffer::Buffer;
 use crate::display::{
-    Window, dndn, lncolumn, lnstart, render_msgline, render_window, segstart, upup,
+    Window, char_width, dndn, lncolumn, lnstart, render_msgline, render_window, segstart, upup,
 };
+use crate::hilite::TabConfig;
 use crate::key::{Key, read_key};
 use crate::term::Terminal;
 
@@ -179,7 +180,8 @@ impl Editor {
             Key::Ctrl(b'l') => {} // full redraw happens automatically
             Key::Ctrl(b'n') | Key::Down => self.down(),
             Key::Ctrl(b'p') | Key::Up => self.up(),
-            Key::Ctrl(b'r') | Key::Ctrl(b's') => self.search(),
+            Key::Ctrl(b'r') => self.search(false),
+            Key::Ctrl(b's') => self.search(true),
             Key::Ctrl(b'v') | Key::PageDown => self.page_down(),
             Key::Ctrl(b'w') | Key::Meta('k') => self.copy_cut(true),
             Key::Ctrl(b'y') => self.paste(),
@@ -201,7 +203,8 @@ impl Editor {
                 b.overwrite = !b.overwrite;
             }
             Key::Enter => self.insert_char('\n'),
-            Key::Tab => self.insert_char('\t'),
+            Key::Tab => self.handle_tab(),
+            Key::BackTab => self.handle_backtab(),
             Key::Char(ch) => self.insert_char(ch),
             Key::Resize => self.resize(),
             _ => {
@@ -408,6 +411,140 @@ impl Editor {
         self.adjust_other_windows(id, pt, delta);
     }
 
+    fn handle_tab(&mut self) {
+        if let Some(mark) = self.windows[self.cur_win].mark {
+            if mark != self.windows[self.cur_win].point {
+                self.indent_region(true);
+                return;
+            }
+        }
+        let id = self.cur_buf_id();
+        let pt = self.windows[self.cur_win].point;
+        let cfg = TabConfig::from_filename(self.buf(id).display_name());
+        if cfg.hard_tab {
+            self.insert_char('\t');
+            return;
+        }
+        let col = {
+            let b = self.buf(id);
+            let ls = lnstart(b, pt);
+            let mut c = 0;
+            for ch in b.text[ls..pt].chars() {
+                c += char_width(ch, c, cfg.width);
+            }
+            c
+        };
+        let spaces = cfg.width - (col % cfg.width);
+        let pad = " ".repeat(spaces);
+        let (new_pt, delta) = self.buf_mut(id).insert_str(pt, &pad, true);
+        self.windows[self.cur_win].point = new_pt;
+        self.windows[self.cur_win].mark = None;
+        self.adjust_other_windows(id, pt, delta);
+    }
+
+    fn handle_backtab(&mut self) {
+        if let Some(mark) = self.windows[self.cur_win].mark {
+            if mark != self.windows[self.cur_win].point {
+                self.indent_region(false);
+                return;
+            }
+        }
+        let id = self.cur_buf_id();
+        let pt = self.windows[self.cur_win].point;
+        let cfg = TabConfig::from_filename(self.buf(id).display_name());
+        let (ls, remove) = {
+            let b = self.buf(id);
+            let ls = lnstart(b, pt);
+            let line = &b.text[ls..];
+            let rem = if line.starts_with('\t') {
+                1
+            } else {
+                line.bytes()
+                    .take(cfg.width)
+                    .take_while(|&c| c == b' ')
+                    .count()
+            };
+            (ls, rem)
+        };
+        if remove == 0 {
+            return;
+        }
+        let (_, delta) = self.buf_mut(id).delete_range(ls, ls + remove, pt);
+        self.windows[self.cur_win].point = pt.saturating_sub(remove).max(ls);
+        self.windows[self.cur_win].mark = None;
+        self.adjust_other_windows(id, ls, delta);
+    }
+
+    fn indent_region(&mut self, indent: bool) {
+        let id = self.cur_buf_id();
+        let pt = self.windows[self.cur_win].point;
+        let Some(mark) = self.windows[self.cur_win].mark else {
+            return;
+        };
+        let (reg_start, reg_end) = if pt < mark { (pt, mark) } else { (mark, pt) };
+        let cfg = TabConfig::from_filename(self.buf(id).display_name());
+        let pad = if cfg.hard_tab {
+            "\t".to_string()
+        } else {
+            " ".repeat(cfg.width)
+        };
+
+        let (block_start, block_end, new_block) = {
+            let b = self.buf(id);
+            let block_start = lnstart(b, reg_start);
+            let eff_end = if reg_end > reg_start && b.text.as_bytes()[reg_end - 1] == b'\n' {
+                reg_end - 1
+            } else {
+                reg_end
+            };
+            let block_end = match b.text[eff_end..].find('\n') {
+                Some(rel) => eff_end + rel,
+                None => b.len(),
+            };
+            let slice = &b.text[block_start..block_end];
+            let lines: Vec<&str> = slice.split('\n').collect();
+            let single = lines.len() == 1;
+            let mut out = String::with_capacity(slice.len() + lines.len() * pad.len());
+            for (idx, line) in lines.iter().enumerate() {
+                if idx > 0 {
+                    out.push('\n');
+                }
+                if indent {
+                    if !line.is_empty() || single {
+                        out.push_str(&pad);
+                    }
+                    out.push_str(line);
+                } else if let Some(rest) = line.strip_prefix('\t') {
+                    out.push_str(rest);
+                } else {
+                    let strip = line
+                        .bytes()
+                        .take(cfg.width)
+                        .take_while(|&c| c == b' ')
+                        .count();
+                    out.push_str(&line[strip..]);
+                }
+            }
+            (block_start, block_end, out)
+        };
+
+        if new_block == self.buf(id).text[block_start..block_end] {
+            return;
+        }
+        let delta = self
+            .buf_mut(id)
+            .replace_range(block_start, block_end, &new_block, pt);
+        let new_end = block_start + new_block.len();
+        if mark <= pt {
+            self.windows[self.cur_win].mark = Some(block_start);
+            self.windows[self.cur_win].point = new_end;
+        } else {
+            self.windows[self.cur_win].point = block_start;
+            self.windows[self.cur_win].mark = Some(new_end);
+        }
+        self.adjust_other_windows(id, block_start, delta);
+    }
+
     fn backspace(&mut self) {
         let id = self.cur_buf_id();
         let pt = self.windows[self.cur_win].point;
@@ -523,55 +660,171 @@ impl Editor {
 
     // --- Search & Replace ---
 
-    fn search(&mut self) {
+    fn search(&mut self, forward: bool) {
         let orig_pt = self.windows[self.cur_win].point;
-        self.search_text.clear();
+        let mut anchor = orig_pt;
+        let mut dir_forward = forward;
+        let mut query = String::new();
+        let mut status_prefix = "";
 
         loop {
-            let prompt = format!("Search: {}", self.search_text);
-            let cursor_col = prompt.len();
-            self.render(Some((&prompt, cursor_col)));
+            let dir_label = if dir_forward {
+                "I-search: "
+            } else {
+                "I-search backward: "
+            };
+            let prompt = format!("{}{}{}", status_prefix, dir_label, query);
+            self.render(Some((&prompt, prompt.len())));
 
             let Some(k) = read_key(&self.term) else {
+                self.windows[self.cur_win].search_match = None;
                 return;
             };
 
             match k {
-                Key::Esc | Key::Enter => return,
+                Key::Esc | Key::Enter => {
+                    if !query.is_empty() {
+                        self.search_text = query;
+                    }
+                    self.windows[self.cur_win].search_match = None;
+                    return;
+                }
                 Key::Ctrl(b'g') => {
                     self.windows[self.cur_win].point = orig_pt;
+                    self.windows[self.cur_win].search_match = None;
+                    self.set_msg("Quit");
                     return;
                 }
                 Key::Ctrl(b's') => {
+                    dir_forward = true;
+                    if query.is_empty() && !self.search_text.is_empty() {
+                        query = self.search_text.clone();
+                    }
+                    if query.is_empty() {
+                        status_prefix = "";
+                        continue;
+                    }
                     let id = self.cur_buf_id();
-                    let pt = self.windows[self.cur_win].point;
-                    if let Some(found) = self.buf(id).search_forward(pt, &self.search_text) {
-                        self.windows[self.cur_win].point = found;
+                    let cur_match = self.windows[self.cur_win].search_match;
+                    let start = if let Some((s, _)) = cur_match {
+                        self.buf(id).next_char_boundary(s)
                     } else {
-                        self.windows[self.cur_win].point = 0;
-                        let fail = format!("Failing Search: {}", self.search_text);
-                        self.render(Some((&fail, fail.len())));
+                        self.windows[self.cur_win].point
+                    };
+                    if let Some(end) = self.buf(id).search_forward(start, &query) {
+                        let s = end - query.len();
+                        anchor = s;
+                        self.windows[self.cur_win].point = end;
+                        self.windows[self.cur_win].search_match = Some((s, end));
+                        status_prefix = "";
+                    } else if let Some(end) = self.buf(id).search_forward(0, &query) {
+                        let s = end - query.len();
+                        anchor = s;
+                        self.windows[self.cur_win].point = end;
+                        self.windows[self.cur_win].search_match = Some((s, end));
+                        status_prefix = "Wrapped ";
+                    } else {
+                        self.windows[self.cur_win].search_match = None;
+                        status_prefix = "Failing ";
                     }
                 }
                 Key::Ctrl(b'r') => {
+                    dir_forward = false;
+                    if query.is_empty() && !self.search_text.is_empty() {
+                        query = self.search_text.clone();
+                    }
+                    if query.is_empty() {
+                        status_prefix = "";
+                        continue;
+                    }
                     let id = self.cur_buf_id();
-                    let pt = self.windows[self.cur_win].point;
-                    if let Some(found) = self.buf(id).search_backward(pt, &self.search_text) {
-                        self.windows[self.cur_win].point = found;
+                    let cur_match = self.windows[self.cur_win].search_match;
+                    let end_limit = if let Some((_, e)) = cur_match {
+                        self.buf(id).prev_char_boundary(e)
                     } else {
-                        let end = self.buf(id).len();
-                        self.windows[self.cur_win].point = end;
-                        let fail = format!("Failing Search: {}", self.search_text);
-                        self.render(Some((&fail, fail.len())));
+                        self.windows[self.cur_win].point
+                    };
+                    if let Some(s) = self.buf(id).search_backward(end_limit, &query) {
+                        let e = s + query.len();
+                        anchor = s;
+                        self.windows[self.cur_win].point = s;
+                        self.windows[self.cur_win].search_match = Some((s, e));
+                        status_prefix = "";
+                    } else {
+                        let buf_len = self.buf(id).len();
+                        if let Some(s) = self.buf(id).search_backward(buf_len, &query) {
+                            let e = s + query.len();
+                            anchor = s;
+                            self.windows[self.cur_win].point = s;
+                            self.windows[self.cur_win].search_match = Some((s, e));
+                            status_prefix = "Wrapped ";
+                        } else {
+                            self.windows[self.cur_win].search_match = None;
+                            status_prefix = "Failing ";
+                        }
                     }
                 }
                 Key::Backspace => {
-                    self.search_text.pop();
+                    query.pop();
+                    if query.is_empty() {
+                        self.windows[self.cur_win].point = orig_pt;
+                        self.windows[self.cur_win].search_match = None;
+                        anchor = orig_pt;
+                        status_prefix = "";
+                    } else {
+                        self.update_isearch(anchor, &query, dir_forward, &mut status_prefix);
+                    }
                 }
                 Key::Char(ch) => {
-                    self.search_text.push(ch);
+                    query.push(ch);
+                    self.update_isearch(anchor, &query, dir_forward, &mut status_prefix);
                 }
                 _ => {}
+            }
+        }
+    }
+
+    fn update_isearch(
+        &mut self,
+        anchor: usize,
+        query: &str,
+        dir_forward: bool,
+        status_prefix: &mut &'static str,
+    ) {
+        let id = self.cur_buf_id();
+        if dir_forward {
+            if let Some(end) = self.buf(id).search_forward(anchor, query) {
+                let s = end - query.len();
+                self.windows[self.cur_win].point = end;
+                self.windows[self.cur_win].search_match = Some((s, end));
+                *status_prefix = "";
+            } else if let Some(end) = self.buf(id).search_forward(0, query) {
+                let s = end - query.len();
+                self.windows[self.cur_win].point = end;
+                self.windows[self.cur_win].search_match = Some((s, end));
+                *status_prefix = "Wrapped ";
+            } else {
+                self.windows[self.cur_win].search_match = None;
+                *status_prefix = "Failing ";
+            }
+        } else {
+            let limit = self.buf(id).clamp_boundary(anchor + query.len());
+            if let Some(s) = self.buf(id).search_backward(limit, query) {
+                let e = s + query.len();
+                self.windows[self.cur_win].point = s;
+                self.windows[self.cur_win].search_match = Some((s, e));
+                *status_prefix = "";
+            } else {
+                let buf_len = self.buf(id).len();
+                if let Some(s) = self.buf(id).search_backward(buf_len, query) {
+                    let e = s + query.len();
+                    self.windows[self.cur_win].point = s;
+                    self.windows[self.cur_win].search_match = Some((s, e));
+                    *status_prefix = "Wrapped ";
+                } else {
+                    self.windows[self.cur_win].search_match = None;
+                    *status_prefix = "Failing ";
+                }
             }
         }
     }

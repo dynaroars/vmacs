@@ -1,7 +1,7 @@
 use std::fmt::Write;
 
 use crate::buffer::Buffer;
-use crate::hilite::{Lang, Token, highlight_slice};
+use crate::hilite::{Lang, TabConfig, Token, highlight_slice};
 
 unsafe extern "C" {
     fn wcwidth(c: libc::wchar_t) -> libc::c_int;
@@ -15,6 +15,7 @@ pub struct Window {
     pub cols: usize,
     pub point: usize,
     pub mark: Option<usize>,
+    pub search_match: Option<(usize, usize)>,
     pub page: usize,
     pub epage: usize,
     pub row: usize,
@@ -32,6 +33,7 @@ impl Window {
             cols,
             point: 0,
             mark: None,
+            search_match: None,
             page: 0,
             epage: 0,
             row: top,
@@ -41,9 +43,10 @@ impl Window {
     }
 }
 
-pub fn char_width(ch: char, col: usize) -> usize {
+pub fn char_width(ch: char, col: usize, tab_width: usize) -> usize {
     if ch == '\t' {
-        8 - (col & 7)
+        let tw = tab_width.max(1);
+        tw - (col % tw)
     } else if ch == '\n' || ch == '\r' {
         0
     } else if (ch as u32) < 0x20 || ch == '\x7f' {
@@ -65,6 +68,7 @@ pub fn lnstart(buf: &Buffer, off: usize) -> usize {
 }
 
 pub fn segstart(buf: &Buffer, mut start: usize, finish: usize, cols: usize) -> usize {
+    let tw = TabConfig::from_filename(buf.display_name()).width;
     let finish = finish.min(buf.len());
     let mut c = 0;
     let mut scan = start;
@@ -78,7 +82,7 @@ pub fn segstart(buf: &Buffer, mut start: usize, finish: usize, cols: usize) -> u
             c = 0;
             start = scan;
         }
-        let w = if ch == '\n' { 0 } else { char_width(ch, c) };
+        let w = if ch == '\n' { 0 } else { char_width(ch, c, tw) };
         scan += ch.len_utf8();
         c += w;
     }
@@ -87,6 +91,7 @@ pub fn segstart(buf: &Buffer, mut start: usize, finish: usize, cols: usize) -> u
 }
 
 pub fn segnext(buf: &Buffer, start: usize, finish: usize, cols: usize) -> usize {
+    let tw = TabConfig::from_filename(buf.display_name()).width;
     let mut c = 0;
     let mut scan = segstart(buf, start, finish, cols);
     let len = buf.len();
@@ -97,7 +102,7 @@ pub fn segnext(buf: &Buffer, start: usize, finish: usize, cols: usize) -> usize 
         if ch == '\n' {
             break;
         }
-        c += char_width(ch, c);
+        c += char_width(ch, c, tw);
     }
 
     scan.min(len)
@@ -121,6 +126,7 @@ pub fn dndn(buf: &Buffer, off: usize, cols: usize) -> usize {
 }
 
 pub fn lncolumn(buf: &Buffer, mut offset: usize, target_col: usize) -> usize {
+    let tw = TabConfig::from_filename(buf.display_name()).width;
     let mut c = 0;
     let len = buf.len();
     while offset < len && c < target_col {
@@ -128,7 +134,7 @@ pub fn lncolumn(buf: &Buffer, mut offset: usize, target_col: usize) -> usize {
         if ch == '\n' {
             break;
         }
-        c += char_width(ch, c);
+        c += char_width(ch, c, tw);
         offset += ch.len_utf8();
     }
     offset
@@ -182,7 +188,9 @@ pub fn render_window(
     }
 
     let lang = Lang::from_filename(buf.display_name());
-    let region = if is_current {
+    let tw = TabConfig::from_filename(buf.display_name()).width;
+    let search_hl = if is_current { win.search_match } else { None };
+    let region = if is_current && search_hl.is_none() {
         win.mark.and_then(|m| {
             let m = buf.clamp_boundary(m);
             if m != win.point {
@@ -210,7 +218,8 @@ pub fn render_window(
         let mut j = 0usize;
         let mut scan = win.page;
         let mut found_point = false;
-        let mut last_style: Option<(Token, bool)> = None;
+        // style: (Token, 0=normal, 1=region, 2=search)
+        let mut last_style: Option<(Token, u8)> = None;
 
         let _ = write!(out, "\x1b[{};{}H", i + 1, win.left + 1);
 
@@ -226,7 +235,20 @@ pub fn render_window(
 
             let ch = buf.char_at(scan).unwrap();
             let ch_len = ch.len_utf8();
-            let in_reg = region.is_some_and(|(s, e)| scan >= s && scan < e);
+            let hl_mode: u8 = if search_hl.is_some_and(|(s, e)| scan >= s && scan < e) {
+                2
+            } else if region.is_some_and(|(s, e)| scan >= s && scan < e) {
+                1
+            } else {
+                0
+            };
+            let hl_ansi = |tok: Token, mode: u8| -> &'static str {
+                match mode {
+                    2 => "\x1b[0;30;43m", // black on yellow for search match
+                    1 => "\x1b[0;7m",     // reverse video for region
+                    _ => tok.ansi(),
+                }
+            };
             let tok = tokens
                 .get(scan.saturating_sub(hl_start))
                 .copied()
@@ -234,8 +256,9 @@ pub fn render_window(
 
             if ch != '\r' {
                 if ch == '\n' {
-                    if in_reg && j < cols {
-                        out.push_str("\x1b[0;7m ");
+                    if hl_mode > 0 && j < cols {
+                        out.push_str(hl_ansi(Token::Default, hl_mode));
+                        out.push(' ');
                         j += 1;
                     }
                     finish_line(out, j, cols, has_right_border);
@@ -246,12 +269,12 @@ pub fn render_window(
                         let _ = write!(out, "\x1b[{};{}H", i + 1, win.left + 1);
                     }
                 } else if ch == '\t' {
-                    let style = (Token::Default, in_reg);
+                    let style = (Token::Default, hl_mode);
                     if last_style != Some(style) {
-                        out.push_str(if in_reg { "\x1b[0;7m" } else { "\x1b[0m" });
+                        out.push_str(hl_ansi(Token::Default, hl_mode));
                         last_style = Some(style);
                     }
-                    let spaces = 8 - (j & 7);
+                    let spaces = tw - (j % tw);
                     for _ in 0..spaces {
                         if j >= cols {
                             break;
@@ -271,16 +294,16 @@ pub fn render_window(
                         }
                         let _ = write!(out, "\x1b[{};{}H", i + 1, win.left + 1);
                     }
-                    let style = (Token::Keyword, in_reg);
+                    let style = (Token::Keyword, hl_mode);
                     if last_style != Some(style) {
-                        out.push_str(if in_reg { "\x1b[0;7m" } else { Token::Keyword.ansi() });
+                        out.push_str(hl_ansi(Token::Keyword, hl_mode));
                         last_style = Some(style);
                     }
                     out.push('^');
                     out.push(ctrl_ch);
                     j += 2;
                 } else {
-                    let w = char_width(ch, j);
+                    let w = char_width(ch, j, tw);
                     if j + w > cols && j > 0 {
                         finish_line(out, j, cols, has_right_border);
                         last_style = None;
@@ -292,9 +315,9 @@ pub fn render_window(
                         let _ = write!(out, "\x1b[{};{}H", i + 1, win.left + 1);
                     }
 
-                    let style = (tok, in_reg);
+                    let style = (tok, hl_mode);
                     if last_style != Some(style) {
-                        out.push_str(if in_reg { "\x1b[0;7m" } else { tok.ansi() });
+                        out.push_str(hl_ansi(tok, hl_mode));
                         last_style = Some(style);
                     }
                     out.push(ch);
@@ -367,7 +390,7 @@ fn render_modeline(
     );
     let mut written = 0;
     for ch in line.chars() {
-        let w = char_width(ch, written);
+        let w = char_width(ch, written, 4);
         if written + w > cols {
             break;
         }
@@ -388,7 +411,7 @@ pub fn render_msgline(out: &mut String, rows: usize, cols: usize, msg: &str) {
     let _ = write!(out, "\x1b[{};1H\x1b[0;37m", rows);
     let mut written = 0;
     for ch in msg.chars() {
-        let w = char_width(ch, written);
+        let w = char_width(ch, written, 4);
         if written + w > cols {
             break;
         }

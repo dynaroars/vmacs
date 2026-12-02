@@ -9,6 +9,7 @@ pub enum Key {
     Esc,
     Enter,
     Tab,
+    BackTab,
     Backspace,
     Delete,
     Insert,
@@ -68,6 +69,7 @@ fn parse_csi(term: &Terminal) -> Key {
         b"3~" => Key::Delete,
         b"5~" => Key::PageUp,
         b"6~" => Key::PageDown,
+        b"Z" | b"9;2u" => Key::BackTab,
         // CSI u / kitty encodings for Ctrl+Shift+- (Ctrl+_)
         b"95;5u" | b"95;6u" | b"45;6u" => Key::Ctrl(b'_'),
         _ => Key::Unknown,

@@ -1,4 +1,50 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TabConfig {
+    pub width: usize,
+    pub hard_tab: bool,
+}
+
+impl TabConfig {
+    pub fn from_filename(name: &str) -> Self {
+        let base = name.rsplit('/').next().unwrap_or(name);
+        if matches!(base, "Makefile" | "makefile" | "GNUmakefile") {
+            return Self {
+                width: 8,
+                hard_tab: true,
+            };
+        }
+        let ext = match base.rsplit_once('.') {
+            Some((_, e)) => e.to_ascii_lowercase(),
+            None => {
+                return Self {
+                    width: 4,
+                    hard_tab: false,
+                };
+            }
+        };
+        match ext.as_str() {
+            "mk" => Self {
+                width: 8,
+                hard_tab: true,
+            },
+            "go" => Self {
+                width: 4,
+                hard_tab: true,
+            },
+            "md" | "markdown" | "yaml" | "yml" | "json" | "html" | "css" | "js" | "jsx"
+            | "ts" | "tsx" | "mjs" | "cjs" | "rb" => Self {
+                width: 2,
+                hard_tab: false,
+            },
+            _ => Self {
+                width: 4,
+                hard_tab: false,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
     Plain,
     Markdown,
