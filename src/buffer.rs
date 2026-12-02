@@ -22,7 +22,6 @@ pub struct Buffer {
     pub fname: Option<String>,
     pub text: String,
     pub modified: bool,
-    pub overwrite: bool,
     pub saved_point: usize,
     pub saved_page: usize,
     pub saved_mark: Option<usize>,
@@ -37,7 +36,6 @@ impl Buffer {
             fname,
             text: String::new(),
             modified: false,
-            overwrite: false,
             saved_point: 0,
             saved_page: 0,
             saved_mark: None,
@@ -105,29 +103,6 @@ impl Buffer {
 
     pub fn insert_char(&mut self, pt: usize, ch: char) -> (usize, isize) {
         let pt = self.clamp_boundary(pt);
-        if self.overwrite && ch != '\n' {
-            if let Some(old_ch) = self.char_at(pt) {
-                if old_ch != '\n' {
-                    let old_len = old_ch.len_utf8();
-                    let mut buf = [0u8; 4];
-                    let new_s = ch.encode_utf8(&mut buf);
-                    let new_len = new_s.len();
-                    self.undo_stack.push(UndoEntry {
-                        point: pt,
-                        cursor: pt,
-                        was_modified: self.modified,
-                        kind: UndoKind::Replace {
-                            old_data: old_ch.to_string(),
-                            new_len,
-                        },
-                    });
-                    self.text.replace_range(pt..pt + old_len, new_s);
-                    self.modified = true;
-                    return (pt + new_len, new_len as isize - old_len as isize);
-                }
-            }
-        }
-
         let new_len = ch.len_utf8();
         let coalesced = if ch != '\n' {
             if let Some(top) = self.undo_stack.last_mut() {
@@ -298,20 +273,5 @@ impl Buffer {
             }
         }
         None
-    }
-
-    pub fn line_stats(&self, point: usize) -> (usize, usize) {
-        let pt = point.min(self.text.len());
-        let mut cur_line = 1;
-        let mut total_lines = 1;
-        for (idx, b) in self.text.bytes().enumerate() {
-            if b == b'\n' {
-                total_lines += 1;
-                if idx < pt {
-                    cur_line += 1;
-                }
-            }
-        }
-        (cur_line, total_lines)
     }
 }

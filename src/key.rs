@@ -5,14 +5,12 @@ pub enum Key {
     Char(char),
     Ctrl(u8),
     Meta(char),
-    MetaEsc,
     Esc,
     Enter,
     Tab,
     BackTab,
     Backspace,
     Delete,
-    Insert,
     Up,
     Down,
     Left,
@@ -21,10 +19,6 @@ pub enum Key {
     End,
     PageUp,
     PageDown,
-    MetaUp,
-    MetaDown,
-    MetaHome,
-    MetaEnd,
     Resize,
     Unknown,
 }
@@ -65,7 +59,6 @@ fn parse_csi(term: &Terminal) -> Key {
         b"D" => Key::Left,
         b"H" | b"1~" | b"7~" => Key::Home,
         b"F" | b"4~" | b"8~" => Key::End,
-        b"2~" => Key::Insert,
         b"3~" => Key::Delete,
         b"5~" => Key::PageUp,
         b"6~" => Key::PageDown,
@@ -95,24 +88,7 @@ fn parse_escape(term: &Terminal) -> Key {
         ReadByte::Eof => Key::Esc,
         ReadByte::Byte(b'[') => parse_csi(term),
         ReadByte::Byte(b'O') => parse_ss3(term),
-        ReadByte::Byte(0x1B) => {
-            // Check for ESC ESC [A / [B / OH / OF (Meta+Arrow / Meta+Home / Meta+End)
-            match term.read_byte(20) {
-                ReadByte::Byte(b'[') => match parse_csi(term) {
-                    Key::Up => Key::MetaUp,
-                    Key::Down => Key::MetaDown,
-                    Key::Home => Key::MetaHome,
-                    Key::End => Key::MetaEnd,
-                    _ => Key::Unknown,
-                },
-                ReadByte::Byte(b'O') => match parse_ss3(term) {
-                    Key::Home => Key::MetaHome,
-                    Key::End => Key::MetaEnd,
-                    _ => Key::Unknown,
-                },
-                _ => Key::MetaEsc,
-            }
-        }
+        ReadByte::Byte(0x1B) => Key::Esc,
         ReadByte::Byte(b) => Key::Meta(b as char),
     }
 }

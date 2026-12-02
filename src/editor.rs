@@ -10,8 +10,6 @@ use crate::hilite::TabConfig;
 use crate::key::{Key, read_key};
 use crate::term::Terminal;
 
-const VERSION: &str = "vmacs 0.2 (Rust), Public Domain (derived from Atto Emacs). No warranty.";
-
 pub struct Editor {
     term: Terminal,
     rows: usize,
@@ -183,25 +181,18 @@ impl Editor {
             Key::Ctrl(b'r') => self.search(false),
             Key::Ctrl(b's') => self.search(true),
             Key::Ctrl(b'v') | Key::PageDown => self.page_down(),
-            Key::Ctrl(b'w') | Key::Meta('k') => self.copy_cut(true),
+            Key::Ctrl(b'w') => self.copy_cut(true),
             Key::Ctrl(b'y') => self.paste(),
             Key::Ctrl(b'_') => self.undo(),
-            Key::Ctrl(b' ') | Key::Meta('@') => self.set_mark(),
+            Key::Ctrl(b' ') => self.set_mark(),
             Key::Ctrl(b'x') => self.handle_ctrl_x(),
             Key::Meta('b') => self.word_left(),
             Key::Meta('f') => self.word_right(),
             Key::Meta('g') => self.goto_line(),
-            Key::Meta('r') => self.query_replace(),
             Key::Meta('v') | Key::PageUp => self.page_up(),
             Key::Meta('w') => self.copy_cut(false),
-            Key::Meta('<') | Key::MetaHome | Key::MetaUp => self.top(),
-            Key::Meta('>') | Key::MetaEnd | Key::MetaDown => self.bottom(),
-            Key::MetaEsc => self.set_msg(VERSION),
-            Key::Insert => {
-                let id = self.cur_buf_id();
-                let b = self.buf_mut(id);
-                b.overwrite = !b.overwrite;
-            }
+            Key::Meta('<') => self.top(),
+            Key::Meta('>') => self.bottom(),
             Key::Enter => self.insert_char('\n'),
             Key::Tab => self.handle_tab(),
             Key::BackTab => self.handle_backtab(),
@@ -225,10 +216,8 @@ impl Editor {
             Key::Char('3') => self.split_window_right(),
             Key::Char('o') => self.next_window(),
             Key::Char('b') => self.switch_buffer_cmd(),
-            Key::Char('=') => self.show_pos(),
             Key::Char('i') => self.insert_file_cmd(),
             Key::Char('k') => self.kill_buffer(),
-            Key::Char('n') | Key::Ctrl(b'n') => self.next_buffer(),
             Key::Ctrl(b'f') => self.find_file(),
             Key::Ctrl(b's') => self.save_buffer(),
             Key::Ctrl(b'w') => self.write_file(),
@@ -627,9 +616,6 @@ impl Editor {
 
     fn paste(&mut self) {
         let id = self.cur_buf_id();
-        if self.buf(id).overwrite {
-            return;
-        }
         if self.scrap.is_empty() {
             self.set_msg("Scrap is empty.  Nothing to paste.");
             return;
@@ -827,71 +813,6 @@ impl Editor {
                 }
             }
         }
-    }
-
-    fn query_replace(&mut self) {
-        let Some(needle) = self.prompt_input("Query replace: ", "") else {
-            return;
-        };
-        if needle.is_empty() {
-            return;
-        }
-        let Some(replacement) = self.prompt_input("With: ", "") else {
-            return;
-        };
-
-        let orig_pt = self.windows[self.cur_win].point;
-        let mut last_pt: Option<usize> = None;
-        let mut numsub = 0usize;
-        let mut ask = true;
-        let question = format!("Replace '{}' with '{}' ? ", needle, replacement);
-
-        'outer: loop {
-            let id = self.cur_buf_id();
-            let pt = self.windows[self.cur_win].point;
-            let Some(found_end) = self.buf(id).search_forward(pt, &needle) else {
-                self.windows[self.cur_win].point = last_pt.unwrap_or(orig_pt);
-                break;
-            };
-            let match_start = found_end - needle.len();
-            self.windows[self.cur_win].point = match_start;
-
-            if ask {
-                loop {
-                    self.set_msg(question.clone());
-                    self.render(None);
-                    let Some(k) = read_key(&self.term) else {
-                        return;
-                    };
-                    match k {
-                        Key::Char('y') => break,
-                        Key::Char('n') => {
-                            self.windows[self.cur_win].point = found_end;
-                            continue 'outer;
-                        }
-                        Key::Char('!') => {
-                            ask = false;
-                            break;
-                        }
-                        Key::Esc | Key::Char('q') | Key::Ctrl(b'g') => return,
-                        _ => {
-                            self.set_msg("(y)es, (n)o, (!)do the rest, (q)uit");
-                            self.render(None);
-                        }
-                    }
-                }
-            }
-
-            let delta = self
-                .buf_mut(id)
-                .replace_range(match_start, found_end, &replacement, match_start);
-            last_pt = Some(match_start);
-            self.windows[self.cur_win].point = match_start + replacement.len();
-            self.adjust_other_windows(id, match_start, delta);
-            numsub += 1;
-        }
-
-        self.set_msg(format!("{} substitutions", numsub));
     }
 
     // --- Buffers & Files ---
@@ -1101,38 +1022,6 @@ impl Editor {
             }
         }
         self.done = true;
-    }
-
-    fn show_pos(&mut self) {
-        let id = self.cur_buf_id();
-        let pt = self.windows[self.cur_win].point;
-        let b = self.buf(id);
-        let (cur_ln, last_ln) = b.line_stats(pt);
-        if pt >= b.len() {
-            self.set_msg(format!(
-                "[EOB] Line = {}/{}  Point = {}/{}",
-                cur_ln,
-                last_ln,
-                pt,
-                b.len()
-            ));
-        } else {
-            let ch = b.char_at(pt).unwrap();
-            let repr = if (ch as u32) < 0x20 {
-                format!("^{}", ((ch as u8) + b'@') as char)
-            } else {
-                ch.to_string()
-            };
-            self.set_msg(format!(
-                "Char = {} 0x{:x}  Line = {}/{}  Point = {}/{}",
-                repr,
-                ch as u32,
-                cur_ln,
-                last_ln,
-                pt,
-                b.len()
-            ));
-        }
     }
 
     // --- Windows ---

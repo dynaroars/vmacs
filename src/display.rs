@@ -370,17 +370,8 @@ fn render_modeline(
 ) {
     let lch = if is_current { '=' } else { '-' };
     let mch = if buf.modified { '*' } else { lch };
-    let och = if buf.overwrite { 'O' } else { lch };
 
-    let line = format!(
-        "{}{}{} vmacs: {}{} {}",
-        lch,
-        och,
-        mch,
-        lch,
-        lch,
-        buf.display_name()
-    );
+    let line = format!("{}{} vmacs: {}{} {}", lch, mch, lch, lch, buf.display_name());
 
     let _ = write!(
         out,

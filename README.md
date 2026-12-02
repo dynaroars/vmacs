@@ -17,10 +17,9 @@ cargo build --release
 
 * **Fast & tiny:** ~350 KB stripped binary, zero `ncurses` dependency, single-flush ANSI rendering
 * **Split panes (Emacs windows):** Horizontal (`C-x 2`) and vertical (`C-x 3`) splits, focus switching (`C-x o`), close current (`C-x 0`) or others (`C-x 1`), with independent files or synchronized views of the same buffer
-* **Multi-buffer editing:** Open files (`C-x C-f` with Tab completion), switch buffers (`C-x b` with Tab completion and previous-buffer default), cycle (`C-x n`), kill (`C-x k`)
+* **Multi-buffer editing:** Open files (`C-x C-f` with Tab completion), insert files (`C-x i`), write-as (`C-x C-w`), switch buffers (`C-x b` with Tab completion and previous-buffer default), kill (`C-x k`)
 * **Per-buffer undo (`C-_` / `Ctrl+Shift+-`):** Coalescing undo stack with exact cursor and modified-flag restoration
 * **Live incremental search (`C-s`, `C-r`):** Searches as you type with highlighted matches, wrap-around, and `C-s C-s` recall
-* **Query replace (`M-r`):** Interactive `(y)es`, `(n)o`, `(!)all`, `(q)uit`
 * **Visual region selection:** Live reverse-video highlight after `C-SPC` (`C-g` to cancel), with `C-w` cut, `M-w` copy, `C-y` yank, and `Tab` / `Shift+Tab` block indent/unindent
 * **Language-aware tabs:** Soft tabs (4 spaces by default; 2 spaces in Markdown/YAML/JSON/JS/TS/CSS/HTML/Ruby; literal `\t` in `Makefile`/Go)
 * **File-type-aware syntax highlighting:** Markdown, Rust, C/C++/JS/TS/Go/Java/Zig, Python/Shell/TOML/YAML, and clean plain text
@@ -49,24 +48,22 @@ cargo build --release
     C-d / Del     Delete character forward
     C-h / Bksp    Delete character backward
     C-k           Kill to end of line
-    C-SPC / M-@   Set mark (starts live region highlight)
+    C-SPC         Set mark (starts live region highlight)
     C-g           Quit / cancel active region or prompt
-    C-w / M-k     Kill (cut) region
+    C-w           Kill (cut) region
     M-w           Copy region
     C-y           Yank (paste)
     C-_           Undo (Ctrl+Shift+-)
     Tab           Soft tab (or indent selected region)
     Shift+Tab     Unindent current line (or selected region)
-    Ins           Toggle overwrite mode
     C-l           Redraw screen
 
-### Search & Replace
+### Search
 
     C-s           Incremental search forward (live match highlight; C-s again for next / recall last)
     C-r           Incremental search backward
     Enter / ESC   Accept current match
     C-g           Abort search and return to starting point
-    M-r           Query replace
 
 ### Files, Buffers & Windows
 
@@ -75,16 +72,13 @@ cargo build --release
     C-x C-w       Write buffer to a new filename
     C-x i         Insert file at point
     C-x b         Switch buffer (Tab completion; Enter toggles to previous buffer)
-    C-x n / C-x C-n  Next buffer
     C-x k         Kill buffer
-    C-x =         Show character, line, and point position
     C-x 2         Split window horizontally (top / bottom)
     C-x 3         Split window vertically (left / right)
     C-x o         Switch to other window
     C-x 0         Delete current window
     C-x 1         Delete other windows
     C-x C-c       Exit (prompts if modified buffers exist)
-    ESC ESC       Show version
 
 ## License & Attribution
 
