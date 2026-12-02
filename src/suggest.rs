@@ -21,7 +21,8 @@ impl Provider {
             if !key.is_empty() {
                 return Provider::Gemini {
                     key,
-                    model: model_override.unwrap_or_else(|| "gemini-3.5-flash-lite".to_string()),
+                    model: model_override
+                        .unwrap_or_else(|| "gemini-flash-lite-latest".to_string()),
                 };
             }
         }
