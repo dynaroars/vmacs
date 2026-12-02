@@ -4,7 +4,15 @@ A minimalist, terminal-only Emacs variant written in Rust — zero `ncurses` dep
 
 `vmacs` started as a fork of Hugh Barney's [Atto Emacs](https://github.com/hughbarney/atto) (originally derived from Anthony Howe's public domain *Anthony's Editor*) and was migrated to Rust.
 
-## Building & Running
+## Install
+
+No root required (installs to `~/.local/bin/vmacs`, with automatic self-updates):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/dynaroars/vmacs/master/install.sh | sh
+```
+
+### Build from Source
 
 Requires only a Rust toolchain (`cargo`):
 
