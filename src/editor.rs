@@ -183,7 +183,10 @@ impl Editor {
     }
 
     fn handle_key(&mut self, key: Key) {
-        if !matches!(key, Key::Char(_) | Key::Tab) {
+        if !matches!(
+            key,
+            Key::Char(_) | Key::Tab | Key::Meta('n') | Key::Meta('p')
+        ) {
             if key == Key::Esc && self.suggester.ghost.is_some() {
                 self.suggester.clear();
                 return;
@@ -217,6 +220,14 @@ impl Editor {
             Key::Meta('b') => self.word_left(),
             Key::Meta('f') => self.word_right(),
             Key::Meta('g') => self.goto_line(),
+            Key::Meta('n') => {
+                let id = self.cur_buf_id();
+                let pt = self.windows[self.cur_win].point;
+                if let Some(m) = self.suggester.next_alternative(&self.buffers, id, pt) {
+                    self.set_msg(m);
+                }
+            }
+            Key::Meta('p') => self.suggester.prev_alternative(),
             Key::Meta('v') | Key::PageUp => self.page_up(),
             Key::Meta('w') => self.copy_cut(false),
             Key::Meta('<') => self.top(),

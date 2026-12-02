@@ -47,14 +47,19 @@ struct PendingAi {
     filename: String,
     prefix: String,
     suffix: String,
+    rejected: Vec<String>,
+    temperature: f32,
 }
 
 pub struct Suggester {
     provider: Provider,
     pub ghost: Option<String>,
+    history: Vec<String>,
+    idx: usize,
     req_id: u64,
     pending: Option<PendingAi>,
     rx: Option<Receiver<(u64, String)>>,
+    last_context: Option<(String, String, String)>,
 }
 
 impl Suggester {
@@ -62,20 +67,36 @@ impl Suggester {
         Self {
             provider: Provider::detect(),
             ghost: None,
+            history: Vec::new(),
+            idx: 0,
             req_id: 0,
             pending: None,
             rx: None,
+            last_context: None,
         }
     }
 
     pub fn clear(&mut self) {
         self.ghost = None;
+        self.history.clear();
+        self.idx = 0;
         self.pending = None;
         self.rx = None;
+        self.last_context = None;
     }
 
     pub fn is_active(&self) -> bool {
         self.pending.is_some() || self.rx.is_some()
+    }
+
+    fn push_suggestion(&mut self, text: String) {
+        if let Some(pos) = self.history.iter().position(|s| s == &text) {
+            self.idx = pos;
+        } else {
+            self.history.push(text);
+            self.idx = self.history.len() - 1;
+        }
+        self.ghost = self.history.get(self.idx).cloned();
     }
 
     /// Call after an edit at `pt` in `cur_buf_id`.
@@ -85,32 +106,107 @@ impl Suggester {
         self.req_id += 1;
         self.pending = None;
         self.rx = None;
+        self.history.clear();
+        self.idx = 0;
+        self.ghost = None;
+        self.last_context = None;
 
         let Some(cur) = buffers.iter().find(|b| b.id == cur_buf_id) else {
-            self.ghost = None;
             return;
         };
 
         let at_eol = pt >= cur.len() || cur.char_at(pt) == Some('\n');
         if !at_eol {
-            self.ghost = None;
             return;
         }
 
-        // Instant local word completion from open buffers
-        self.ghost = local_word_suggest(buffers, cur, pt);
+        // Instant local word completions from open buffers
+        let locals = local_word_suggests(buffers, cur, pt);
+        if let Some(first) = locals.into_iter().next() {
+            self.push_suggestion(first);
+        }
+
+        let start = cur.clamp_boundary(pt.saturating_sub(2000));
+        let end = cur.clamp_boundary((pt + 512).min(cur.len()));
+        let filename = cur.display_name().to_string();
+        let prefix = cur.text[start..pt].to_string();
+        let suffix = cur.text[pt..end].to_string();
+        self.last_context = Some((filename.clone(), prefix.clone(), suffix.clone()));
 
         // Schedule optional debounced AI completion
         if self.provider.has_ai() {
-            let start = cur.clamp_boundary(pt.saturating_sub(2000));
-            let end = cur.clamp_boundary((pt + 512).min(cur.len()));
             self.pending = Some(PendingAi {
                 req_id: self.req_id,
                 ready_at: Instant::now() + Duration::from_millis(DEBOUNCE_MS),
-                filename: cur.display_name().to_string(),
-                prefix: cur.text[start..pt].to_string(),
-                suffix: cur.text[pt..end].to_string(),
+                filename,
+                prefix,
+                suffix,
+                rejected: Vec::new(),
+                temperature: 0.1,
             });
+        }
+    }
+
+    /// Cycle to the next suggestion, or request a fresh alternative from the AI.
+    /// Returns a status message if a new AI request was triggered.
+    pub fn next_alternative(&mut self, buffers: &[Buffer], cur_buf_id: usize, pt: usize) -> Option<&'static str> {
+        if self.idx + 1 < self.history.len() {
+            self.idx += 1;
+            self.ghost = Some(self.history[self.idx].clone());
+            return None;
+        }
+
+        if self.provider.has_ai() {
+            let (filename, prefix, suffix) = if let Some(ctx) = &self.last_context {
+                ctx.clone()
+            } else {
+                let cur = buffers.iter().find(|b| b.id == cur_buf_id)?;
+                let start = cur.clamp_boundary(pt.saturating_sub(2000));
+                let end = cur.clamp_boundary((pt + 512).min(cur.len()));
+                let ctx = (
+                    cur.display_name().to_string(),
+                    cur.text[start..pt].to_string(),
+                    cur.text[pt..end].to_string(),
+                );
+                self.last_context = Some(ctx.clone());
+                ctx
+            };
+
+            self.req_id += 1;
+            self.pending = None;
+            self.ghost = None;
+            self.spawn_ai(PendingAi {
+                req_id: self.req_id,
+                ready_at: Instant::now(),
+                filename,
+                prefix,
+                suffix,
+                rejected: self.history.clone(),
+                temperature: 0.7,
+            });
+            return Some("Fetching alternative...");
+        }
+
+        // Offline fallback: cycle through additional local identifier matches
+        if let Some(cur) = buffers.iter().find(|b| b.id == cur_buf_id) {
+            for cand in local_word_suggests(buffers, cur, pt) {
+                if !self.history.contains(&cand) {
+                    self.push_suggestion(cand);
+                    return None;
+                }
+            }
+        }
+        if !self.history.is_empty() {
+            self.idx = 0;
+            self.ghost = Some(self.history[0].clone());
+        }
+        None
+    }
+
+    pub fn prev_alternative(&mut self) {
+        if self.idx > 0 {
+            self.idx -= 1;
+            self.ghost = Some(self.history[self.idx].clone());
         }
     }
 
@@ -128,7 +224,7 @@ impl Suggester {
                 Ok((id, suggestion)) => {
                     self.rx = None;
                     if id == self.req_id && !suggestion.is_empty() {
-                        self.ghost = Some(suggestion);
+                        self.push_suggestion(suggestion);
                         return true;
                     }
                 }
@@ -154,9 +250,25 @@ impl Suggester {
 
         thread::spawn(move || {
             let result = if kind == 0 {
-                call_gemini(&key, &model, &p.filename, &p.prefix, &p.suffix)
+                call_gemini(
+                    &key,
+                    &model,
+                    &p.filename,
+                    &p.prefix,
+                    &p.suffix,
+                    &p.rejected,
+                    p.temperature,
+                )
             } else {
-                call_openai(&key, &model, &p.filename, &p.prefix, &p.suffix)
+                call_openai(
+                    &key,
+                    &model,
+                    &p.filename,
+                    &p.prefix,
+                    &p.suffix,
+                    &p.rejected,
+                    p.temperature,
+                )
             };
             if let Some(text) = result {
                 let cleaned = clean_completion(&text, &p.prefix);
@@ -172,7 +284,7 @@ fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-fn local_word_suggest(buffers: &[Buffer], cur: &Buffer, pt: usize) -> Option<String> {
+fn local_word_suggests(buffers: &[Buffer], cur: &Buffer, pt: usize) -> Vec<String> {
     let bytes = cur.text.as_bytes();
     let mut start = pt;
     while start > 0 && is_ident_byte(bytes[start - 1]) {
@@ -180,31 +292,33 @@ fn local_word_suggest(buffers: &[Buffer], cur: &Buffer, pt: usize) -> Option<Str
     }
     let prefix = &cur.text[start..pt];
     if prefix.len() < 2 || prefix.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
+        return Vec::new();
     }
 
-    let mut best: Option<(usize, &str)> = None;
-
-    // Scan current buffer first, preferring nearest match to cursor
-    scan_identifiers(&cur.text, prefix, Some((start, pt)), &mut best);
-
-    // Fallback to other open buffers
-    if best.is_none() {
-        for b in buffers {
-            if b.id != cur.id {
-                scan_identifiers(&b.text, prefix, None, &mut best);
-            }
+    let mut found: Vec<(usize, &str)> = Vec::new();
+    scan_identifiers(&cur.text, prefix, Some((start, pt)), &mut found);
+    for b in buffers {
+        if b.id != cur.id {
+            scan_identifiers(&b.text, prefix, None, &mut found);
         }
     }
+    found.sort_by_key(|(d, _)| *d);
 
-    best.map(|(_, word)| word[prefix.len()..].to_string())
+    let mut out = Vec::new();
+    for (_, word) in found {
+        let suffix = word[prefix.len()..].to_string();
+        if !out.contains(&suffix) {
+            out.push(suffix);
+        }
+    }
+    out
 }
 
 fn scan_identifiers<'a>(
     text: &'a str,
     prefix: &str,
     skip_range: Option<(usize, usize)>,
-    best: &mut Option<(usize, &'a str)>,
+    out: &mut Vec<(usize, &'a str)>,
 ) {
     let bytes = text.as_bytes();
     let len = bytes.len();
@@ -225,11 +339,9 @@ fn scan_identifiers<'a>(
             if word.len() > prefix.len() && word.starts_with(prefix) {
                 let dist = match skip_range {
                     Some((ss, _)) => wstart.abs_diff(ss),
-                    None => wstart,
+                    None => usize::MAX / 2 + wstart,
                 };
-                if best.is_none_or(|(d, _)| dist < d) {
-                    *best = Some((dist, word));
-                }
+                out.push((dist, word));
             }
         } else {
             i += 1;
@@ -237,18 +349,44 @@ fn scan_identifiers<'a>(
     }
 }
 
-fn build_prompt(filename: &str, prefix: &str, suffix: &str) -> String {
-    format!(
-        "Complete the code at <CURSOR> in file `{}`. Output ONLY the exact text to insert at <CURSOR> (at most 1-2 short lines, no markdown fences, no explanation).\n\n{}<CURSOR>{}",
-        filename, prefix, suffix
-    )
+fn build_prompt(filename: &str, prefix: &str, suffix: &str, rejected: &[String]) -> String {
+    let mut prompt = format!(
+        "Complete the code at <CURSOR> in file `{}`. Output ONLY the exact text to insert at <CURSOR> (at most 1 short line, no markdown fences, no explanation).",
+        filename
+    );
+    if !rejected.is_empty() {
+        prompt.push_str(" Give a DIFFERENT alternative; do NOT repeat any of: ");
+        for (i, r) in rejected.iter().enumerate() {
+            if i > 0 {
+                prompt.push_str(", ");
+            }
+            prompt.push('`');
+            prompt.push_str(r);
+            prompt.push('`');
+        }
+        prompt.push('.');
+    }
+    prompt.push_str("\n\n");
+    prompt.push_str(prefix);
+    prompt.push_str("<CURSOR>");
+    prompt.push_str(suffix);
+    prompt
 }
 
-fn call_gemini(key: &str, model: &str, filename: &str, prefix: &str, suffix: &str) -> Option<String> {
-    let prompt = build_prompt(filename, prefix, suffix);
+fn call_gemini(
+    key: &str,
+    model: &str,
+    filename: &str,
+    prefix: &str,
+    suffix: &str,
+    rejected: &[String],
+    temperature: f32,
+) -> Option<String> {
+    let prompt = build_prompt(filename, prefix, suffix, rejected);
     let body = format!(
-        r#"{{"contents":[{{"parts":[{{"text":"{}"}}]}}],"generationConfig":{{"maxOutputTokens":64,"temperature":0.1}}}}"#,
-        json_escape(&prompt)
+        r#"{{"contents":[{{"parts":[{{"text":"{}"}}]}}],"generationConfig":{{"maxOutputTokens":64,"temperature":{:.1}}}}}"#,
+        json_escape(&prompt),
+        temperature
     );
     let url = format!(
         "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
@@ -279,11 +417,20 @@ fn call_gemini(key: &str, model: &str, filename: &str, prefix: &str, suffix: &st
     extract_json_string_field(&resp, "\"text\"")
 }
 
-fn call_openai(key: &str, model: &str, filename: &str, prefix: &str, suffix: &str) -> Option<String> {
-    let prompt = build_prompt(filename, prefix, suffix);
+fn call_openai(
+    key: &str,
+    model: &str,
+    filename: &str,
+    prefix: &str,
+    suffix: &str,
+    rejected: &[String],
+    temperature: f32,
+) -> Option<String> {
+    let prompt = build_prompt(filename, prefix, suffix, rejected);
     let body = format!(
-        r#"{{"model":"{}","max_tokens":64,"temperature":0.1,"messages":[{{"role":"user","content":"{}"}}]}}"#,
+        r#"{{"model":"{}","max_tokens":64,"temperature":{:.1},"messages":[{{"role":"user","content":"{}"}}]}}"#,
         json_escape(model),
+        temperature,
         json_escape(&prompt)
     );
     let auth = format!("Authorization: Bearer {}", key);

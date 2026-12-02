@@ -13,6 +13,8 @@ cargo build --release
 ./target/release/vmacs [filename]
 ```
 
+
+
 ## Features
 
 * **Fast & tiny:** ~350 KB stripped binary, zero `ncurses` dependency, single-flush ANSI rendering
@@ -60,6 +62,8 @@ cargo build --release
     M-_           Redo (Alt+Shift+-)
     Tab           Accept ghost suggestion, soft tab, or indent selected region
     Shift+Tab     Unindent current line (or selected region)
+    M-n           Next / alternative ghost suggestion
+    M-p           Previous ghost suggestion
     ESC           Dismiss ghost suggestion
     C-l           Redraw screen
 
