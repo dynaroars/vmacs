@@ -799,6 +799,10 @@ impl Editor {
         let mut dir_forward = forward;
         let mut query = String::new();
         let mut status_prefix = "";
+        let mut last_good_query = String::new();
+        let mut last_good_pt = orig_pt;
+        let mut last_good_match: Option<(usize, usize)> = None;
+        let mut last_good_anchor = orig_pt;
 
         loop {
             let dir_label = if dir_forward {
@@ -823,10 +827,23 @@ impl Editor {
                     return;
                 }
                 Key::Ctrl(b'g') => {
-                    self.windows[self.cur_win].point = orig_pt;
-                    self.windows[self.cur_win].search_match = None;
-                    self.set_msg("Quit");
-                    return;
+                    if status_prefix == "Failing " {
+                        query = last_good_query.clone();
+                        anchor = last_good_anchor;
+                        let w = &mut self.windows[self.cur_win];
+                        w.point = last_good_pt;
+                        w.search_match = last_good_match;
+                        status_prefix = "";
+                    } else {
+                        let w = &mut self.windows[self.cur_win];
+                        w.point = orig_pt;
+                        w.search_match = None;
+                        if w.point < w.page || w.point >= w.epage {
+                            w.reframe = true;
+                        }
+                        self.set_msg("Quit");
+                        return;
+                    }
                 }
                 Key::Ctrl(b's') => {
                     dir_forward = true;
@@ -850,12 +867,20 @@ impl Editor {
                         self.windows[self.cur_win].point = end;
                         self.windows[self.cur_win].search_match = Some((s, end));
                         status_prefix = "";
+                        last_good_query = query.clone();
+                        last_good_pt = end;
+                        last_good_match = Some((s, end));
+                        last_good_anchor = anchor;
                     } else if let Some(end) = self.buf(id).search_forward(0, &query) {
                         let s = end - query.len();
                         anchor = s;
                         self.windows[self.cur_win].point = end;
                         self.windows[self.cur_win].search_match = Some((s, end));
                         status_prefix = "Wrapped ";
+                        last_good_query = query.clone();
+                        last_good_pt = end;
+                        last_good_match = Some((s, end));
+                        last_good_anchor = anchor;
                     } else {
                         self.windows[self.cur_win].search_match = None;
                         status_prefix = "Failing ";
@@ -883,6 +908,10 @@ impl Editor {
                         self.windows[self.cur_win].point = s;
                         self.windows[self.cur_win].search_match = Some((s, e));
                         status_prefix = "";
+                        last_good_query = query.clone();
+                        last_good_pt = s;
+                        last_good_match = Some((s, e));
+                        last_good_anchor = anchor;
                     } else {
                         let buf_len = self.buf(id).len();
                         if let Some(s) = self.buf(id).search_backward(buf_len, &query) {
@@ -891,6 +920,10 @@ impl Editor {
                             self.windows[self.cur_win].point = s;
                             self.windows[self.cur_win].search_match = Some((s, e));
                             status_prefix = "Wrapped ";
+                            last_good_query = query.clone();
+                            last_good_pt = s;
+                            last_good_match = Some((s, e));
+                            last_good_anchor = anchor;
                         } else {
                             self.windows[self.cur_win].search_match = None;
                             status_prefix = "Failing ";
@@ -904,15 +937,42 @@ impl Editor {
                         self.windows[self.cur_win].search_match = None;
                         anchor = orig_pt;
                         status_prefix = "";
+                        last_good_query.clear();
+                        last_good_pt = orig_pt;
+                        last_good_match = None;
+                        last_good_anchor = orig_pt;
                     } else {
                         self.update_isearch(anchor, &query, dir_forward, &mut status_prefix);
+                        if status_prefix != "Failing " {
+                            last_good_query = query.clone();
+                            last_good_pt = self.windows[self.cur_win].point;
+                            last_good_match = self.windows[self.cur_win].search_match;
+                            last_good_anchor = anchor;
+                        }
                     }
                 }
                 Key::Char(ch) => {
                     query.push(ch);
                     self.update_isearch(anchor, &query, dir_forward, &mut status_prefix);
+                    if status_prefix != "Failing " {
+                        last_good_query = query.clone();
+                        last_good_pt = self.windows[self.cur_win].point;
+                        last_good_match = self.windows[self.cur_win].search_match;
+                        last_good_anchor = anchor;
+                    }
                 }
-                _ => {}
+                Key::Resize => self.resize(),
+                Key::Timeout | Key::Unknown => {}
+                other => {
+                    // Emacs behavior: any movement/editing key exits I-search at the
+                    // current match and immediately executes that key.
+                    if !query.is_empty() {
+                        self.search_text = query;
+                    }
+                    self.windows[self.cur_win].search_match = None;
+                    self.handle_key(other);
+                    return;
+                }
             }
         }
     }
