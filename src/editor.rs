@@ -10,6 +10,7 @@ use crate::hilite::TabConfig;
 use crate::key::{Key, read_key, read_key_timeout};
 use crate::suggest::Suggester;
 use crate::term::Terminal;
+use crate::update::Updater;
 
 pub struct Editor {
     term: Terminal,
@@ -24,6 +25,7 @@ pub struct Editor {
     msg: Option<String>,
     search_text: String,
     suggester: Suggester,
+    updater: Updater,
     done: bool,
 }
 
@@ -45,6 +47,7 @@ impl Editor {
             msg: None,
             search_text: String::new(),
             suggester: Suggester::new(),
+            updater: Updater::spawn(),
             done: false,
         };
 
@@ -71,7 +74,11 @@ impl Editor {
                 self.render(None);
                 need_render = false;
             }
-            let timeout = if self.suggester.is_active() { 50 } else { -1 };
+            let timeout = if self.suggester.is_active() || self.updater.is_active() {
+                50
+            } else {
+                -1
+            };
             let Some(key) = read_key_timeout(&self.term, timeout) else {
                 break;
             };
@@ -79,7 +86,14 @@ impl Editor {
                 if self.suggester.poll() {
                     need_render = true;
                 }
+                if let Some(umsg) = self.updater.poll() {
+                    self.set_msg(umsg);
+                    need_render = true;
+                }
                 continue;
+            }
+            if let Some(umsg) = self.updater.poll() {
+                self.set_msg(umsg);
             }
             self.handle_key(key);
             need_render = true;

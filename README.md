@@ -28,6 +28,7 @@ cargo build --release
 * **Visual region selection:** Live reverse-video highlight after `C-SPC` (`C-g` to cancel), with `C-w` cut, `M-w` copy, `C-y` yank, and `Tab` / `Shift+Tab` block indent/unindent
 * **Language-aware tabs:** Soft tabs (4 spaces by default; 2 spaces in Markdown/YAML/JSON/JS/TS/CSS/HTML/Ruby; literal `\t` in `Makefile`/Go)
 * **File-type-aware syntax highlighting:** Markdown, Rust, C/C++/JS/TS/Go/Java/Zig, Python/Shell/TOML/YAML, and clean plain text
+* **Auto-update on startup:** Checks the latest GitHub Release in the background, downloads and atomically replaces the binary if a newer version exists, and shows `"Updated vmacs to vX.Y.Z (restart to use)"` (set `VMACS_NO_AUTOUPDATE=1` to disable)
 * **Native UTF-8 support**
 
 ## Key Bindings
