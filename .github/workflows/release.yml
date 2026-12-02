@@ -21,20 +21,30 @@ jobs:
         include:
           - os: ubuntu-latest
             asset: vmacs-linux-x86_64
+            target: ""
           - os: macos-latest
             asset: vmacs-macos-aarch64
-          - os: macos-13
+            target: aarch64-apple-darwin
+          - os: macos-latest
             asset: vmacs-macos-x86_64
+            target: x86_64-apple-darwin
 
     runs-on: ${{ matrix.os }}
 
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
       - name: Build release binary
-        run: cargo build --release
-      - name: Rename binary
-        run: cp target/release/vmacs "${{ matrix.asset }}"
+        run: |
+          if [ -n "${{ matrix.target }}" ]; then
+            cargo build --release --target "${{ matrix.target }}"
+            cp "target/${{ matrix.target }}/release/vmacs" "${{ matrix.asset }}"
+          else
+            cargo build --release
+            cp target/release/vmacs "${{ matrix.asset }}"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
