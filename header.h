@@ -14,8 +14,8 @@
 #include <wchar.h>
 int mkstemp(char *);
 
-#define VERSION	 "Atto 1.22, Public Domain, Dec 2020, by Hugh Barney,  No warranty."
-#define PROG_NAME "atto"
+#define VERSION	 "vmacs 0.1, Public Domain (derived from Atto Emacs 1.22). No warranty."
+#define PROG_NAME "vmacs"
 #define B_MODIFIED	0x01		/* modified buffer */
 #define B_OVERWRITE	0x02		/* overwrite mode */
 #define MSGLINE         (LINES-1)
@@ -38,9 +38,24 @@ int mkstemp(char *);
 #define ID_BLOCK_COMMENT   6
 #define ID_DOUBLE_STRING   7
 #define ID_SINGLE_STRING   8
+#define UNDO_INSERT        1
+#define UNDO_DELETE        2
+#define UNDO_REPLACE       3
 
 typedef unsigned char char_t;
 typedef long point_t;
+
+typedef struct undo_t {
+	struct undo_t *u_prev;
+	int u_type;
+	point_t u_point;
+	point_t u_cursor;
+	point_t u_len;
+	point_t u_old_len;
+	char_t *u_data;
+	int u_saved_mod;
+	int u_no_coalesce;
+} undo_t;
 
 typedef struct keymap_t {
 	char *key_desc;                 /* name of bound function */
@@ -69,6 +84,7 @@ typedef struct buffer_t
 	char b_fname[NAME_MAX + 1]; /* filename */
 	char b_bname[STRBUF_S];   /* buffer name */
 	char b_flags;             /* buffer flags */
+	undo_t *b_undo;           /* undo stack */
 } buffer_t;
 
 typedef struct window_t
@@ -205,4 +221,10 @@ extern void disassociate_b(window_t *);
 extern void set_parse_state(buffer_t *, point_t);
 extern void set_parse_state2(buffer_t *, point_t);
 extern int parse_text(buffer_t *, point_t);
-extern void resize_terminal();
+extern void resize_terminal(void);
+extern void undo_record_insert(buffer_t *, point_t, point_t, point_t, char_t, int);
+extern void undo_record_delete(buffer_t *, point_t, point_t, point_t, const char_t *);
+extern void undo_record_replace(buffer_t *, point_t, point_t, point_t, const char_t *, point_t);
+extern void undo_mark_saved(buffer_t *);
+extern void undo_clear(buffer_t *);
+extern void undo(void);

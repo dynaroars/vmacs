@@ -20,10 +20,10 @@ RM      = rm
 E       =
 O       = .o
 
-OBJ     = command$(O) display$(O) gap$(O) key$(O) search$(O) buffer$(O) replace$(O) window$(O) complete$(O) hilite$(O) main$(O)
+OBJ     = command$(O) display$(O) gap$(O) key$(O) search$(O) buffer$(O) replace$(O) window$(O) complete$(O) hilite$(O) undo$(O) main$(O)
 
-atto$(E) : $(OBJ)
-	$(LD) $(LDFLAGS) -o atto$(E) $(OBJ) $(LIBS)
+vmacs$(E) : $(OBJ)
+	$(LD) $(LDFLAGS) -o vmacs$(E) $(OBJ) $(LIBS)
 
 command$(O): command.c header.h
 	$(CC) $(CFLAGS) -c command.c
@@ -55,12 +55,15 @@ buffer$(O): buffer.c header.h
 hilite$(O): hilite.c header.h
 	$(CC) $(CFLAGS) -c hilite.c
 
+undo$(O): undo.c header.h
+	$(CC) $(CFLAGS) -c undo.c
+
 main$(O): main.c header.h
 	$(CC) $(CFLAGS) -c main.c
 
 clean:
-	-$(RM) $(OBJ) atto$(E)
+	-$(RM) $(OBJ) vmacs$(E)
 
 install:
-	-$(MV) atto$(E) /usr/local/bin/
+	-$(MV) vmacs$(E) /usr/local/bin/
 

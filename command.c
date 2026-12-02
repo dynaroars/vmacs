@@ -133,11 +133,15 @@ void insert()
 
 	/* overwrite if mid line, not EOL or EOF, CR will insert as normal */
 	if ((curbp->b_flags & B_OVERWRITE) && *input != '\r' && *(ptr(curbp, curbp->b_point)) != '\n' && curbp->b_point < pos(curbp,curbp->b_ebuf) ) {
+		char_t oldch = *(ptr(curbp, curbp->b_point));
+		undo_record_replace(curbp, curbp->b_point, curbp->b_point, 1, &oldch, 1);
 		*(ptr(curbp, curbp->b_point)) = *input;
 		if (curbp->b_point < pos(curbp, curbp->b_ebuf))
 			++curbp->b_point;
 	} else {
-		*curbp->b_gap++ = *input == '\r' ? '\n' : *input;
+		char_t ch = (*input == '\r' ? '\n' : *input);
+		undo_record_insert(curbp, curbp->b_point, curbp->b_point, 1, ch, TRUE);
+		*curbp->b_gap++ = ch;
 		curbp->b_point = pos(curbp, curbp->b_egap);
 		// force reframe if scrolled off bottom of screen and at EOF
 		if (curbp->b_point == pos(curbp, curbp->b_ebuf) && curbp->b_point >= curbp->b_epage) curbp->b_reframe = 1;
@@ -149,7 +153,9 @@ void backsp()
 {
 	curbp->b_point = movegap(curbp, curbp->b_point);
 	if (curbp->b_buf < curbp->b_gap) {
-		curbp->b_gap -= prev_utf8_char_size();
+		int sz = prev_utf8_char_size();
+		undo_record_delete(curbp, curbp->b_point - sz, curbp->b_point, sz, curbp->b_gap - sz);
+		curbp->b_gap -= sz;
 		curbp->b_flags |= B_MODIFIED;
 	}
 	curbp->b_point = pos(curbp, curbp->b_egap);
@@ -159,7 +165,9 @@ void delete()
 {
 	curbp->b_point = movegap(curbp, curbp->b_point);
 	if (curbp->b_egap < curbp->b_ebuf) {
-		curbp->b_egap += utf8_size(*curbp->b_egap);
+		int sz = utf8_size(*curbp->b_egap);
+		undo_record_delete(curbp, curbp->b_point, curbp->b_point, sz, curbp->b_egap);
+		curbp->b_egap += sz;
 		curbp->b_point = pos(curbp, curbp->b_egap);
 		curbp->b_flags |= B_MODIFIED;
 	}
@@ -312,6 +320,7 @@ void copy_cut(int cut)
 	} else {
 		(void) memcpy(scrap, p, nscrap * sizeof (char_t));
 		if (cut) {
+			undo_record_delete(curbp, pos(curbp, curbp->b_egap), curbp->b_point, nscrap, scrap);
 			curbp->b_egap += nscrap; /* if cut expand gap down */
 			curbp->b_point = pos(curbp, curbp->b_egap); /* set point to after region */
 			curbp->b_flags |= B_MODIFIED;
@@ -331,6 +340,7 @@ void paste()
 		msg("Scrap is empty.  Nothing to paste.");
 	} else if (nscrap < curbp->b_egap - curbp->b_gap || growgap(curbp, nscrap)) {
 		curbp->b_point = movegap(curbp, curbp->b_point);
+		undo_record_insert(curbp, curbp->b_point, curbp->b_point, nscrap, 0, FALSE);
 		memcpy(curbp->b_gap, scrap, nscrap * sizeof (char_t));
 		curbp->b_gap += nscrap;
 		curbp->b_point = pos(curbp, curbp->b_egap);

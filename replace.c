@@ -76,6 +76,9 @@ void query_replace(void)
 			}
 		}
 		
+		movegap(curbp, curbp->b_point);
+		undo_record_replace(curbp, curbp->b_point, curbp->b_point, slen, curbp->b_egap, rlen);
+
 		if (rlen > slen) {
 			movegap(curbp, found);
 			/*check enough space in gap left */

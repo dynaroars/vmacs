@@ -22,6 +22,7 @@ void buffer_init(buffer_t *bp)
 	bp->b_egap = NULL;
 	bp->b_next = NULL;
 	bp->b_fname[0] = '\0';
+	bp->b_undo = NULL;
 }
 
 /* Find a buffer by filename or create if requested */
@@ -85,6 +86,7 @@ int delete_buffer (buffer_t *bp)
 	}
 
 	/* now we can delete */
+	undo_clear(bp);
 	free(bp->b_buf);
 	free(bp);
 	return TRUE;

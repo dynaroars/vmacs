@@ -122,6 +122,7 @@ int save(char *fn)
 		return (FALSE);
 	}
 	curbp->b_flags &= ~B_MODIFIED;
+	undo_mark_saved(curbp);
 	msg("File \"%s\" %ld bytes saved.", fn, pos(curbp, curbp->b_ebuf));
 	return (TRUE);
 }
@@ -129,6 +130,7 @@ int save(char *fn)
 int load_file(char *fn)
 {
 	/* reset the gap, make it the whole buffer */
+	undo_clear(curbp);
 	curbp->b_gap = curbp->b_buf;
 	curbp->b_egap = curbp->b_ebuf;
 	top();
@@ -157,13 +159,21 @@ int insert_file(char *fn, int modflag)
 		return (FALSE);
 	}
 	curbp->b_point = movegap(curbp, curbp->b_point);
-	curbp->b_gap += len = fread(curbp->b_gap, sizeof (char), (size_t) sb.st_size, fp);
+	len = fread(curbp->b_gap, sizeof (char), (size_t) sb.st_size, fp);
+	if (modflag && len > 0)
+		undo_record_insert(curbp, curbp->b_point, curbp->b_point, (point_t)len, 0, FALSE);
+	curbp->b_gap += len;
 
 	if (fclose(fp) != 0) {
 		msg("Failed to close file \"%s\".", fn);
 		return (FALSE);
 	}
-	curbp->b_flags &= (modflag ? B_MODIFIED : ~B_MODIFIED);
+	if (modflag) {
+		if (len > 0)
+			curbp->b_flags |= B_MODIFIED;
+	} else {
+		curbp->b_flags &= ~B_MODIFIED;
+	}
 	msg("File \"%s\" %ld bytes read.", fn, len);
 	return (TRUE);
 }
