@@ -6,12 +6,12 @@ use crate::buffer::Buffer;
 use crate::display::{
     Window, char_width, dndn, lncolumn, lnstart, render_msgline, render_window, segstart, upup,
 };
-use crate::doc::{DocKind, DocRunner, clean_latex_aux, open_pdf, resolve_root};
-use crate::hilite::TabConfig;
+use crate::extensions::doc::{DocKind, DocRunner, clean_latex_aux, open_pdf, resolve_root};
+use crate::extensions::hilite::TabConfig;
+use crate::extensions::suggest::Suggester;
+use crate::extensions::update::Updater;
 use crate::key::{Key, read_key, read_key_timeout};
-use crate::suggest::Suggester;
 use crate::term::Terminal;
-use crate::update::Updater;
 
 pub struct Editor {
     term: Terminal,
@@ -1132,62 +1132,21 @@ impl Editor {
             .unwrap_or(cur_id);
         let default_name = self.buf(default_id).display_name().to_string();
         let prompt = format!("Switch to buffer (default {}): ", default_name);
+        let names: Vec<String> = self
+            .buffers
+            .iter()
+            .map(|b| b.display_name().to_string())
+            .collect();
 
-        let mut buf = String::new();
-        let mut matches: Vec<String> = Vec::new();
-        let mut match_idx: usize = 0;
-        let mut last_was_tab = false;
-
-        let chosen = loop {
-            let line = format!("{}{}", prompt, buf);
-            self.render(Some((&line, line.len())));
-            let Some(k) = read_key(&self.term) else {
-                return;
-            };
-            match k {
-                Key::Enter => {
-                    break if buf.is_empty() {
-                        default_name
-                    } else {
-                        buf
-                    };
-                }
-                Key::Ctrl(b'g') | Key::Esc => {
-                    self.set_msg("Quit");
-                    return;
-                }
-                Key::Backspace => {
-                    buf.pop();
-                    last_was_tab = false;
-                }
-                Key::Ctrl(b'u') => {
-                    buf.clear();
-                    last_was_tab = false;
-                }
-                Key::Tab => {
-                    if !last_was_tab {
-                        matches = self
-                            .buffers
-                            .iter()
-                            .map(|b| b.display_name().to_string())
-                            .filter(|name| name.starts_with(&buf))
-                            .collect();
-                        match_idx = 0;
-                    }
-                    if !matches.is_empty() {
-                        buf = matches[match_idx].clone();
-                        match_idx = (match_idx + 1) % matches.len();
-                    }
-                    last_was_tab = true;
-                }
-                Key::Char(ch) => {
-                    buf.push(ch);
-                    last_was_tab = false;
-                }
-                _ => {
-                    last_was_tab = false;
-                }
-            }
+        let Some(chosen) = self.prompt_line(&prompt, "", Some(&default_name), |prefix| {
+            names
+                .iter()
+                .filter(|name| name.starts_with(prefix))
+                .cloned()
+                .collect()
+        }) else {
+            self.set_msg("Quit");
+            return;
         };
 
         let target_id = if let Some(id) = self.find_buffer_id(&chosen) {
@@ -1332,11 +1291,7 @@ impl Editor {
         self.cur_win = (self.cur_win + 1) % self.windows.len();
     }
 
-    fn delete_other_windows(&mut self) {
-        if self.windows.len() == 1 {
-            self.set_msg("Only 1 window");
-            return;
-        }
+    fn collapse_to_current_window(&mut self) {
         let mut w = self.windows.remove(self.cur_win);
         w.top = 0;
         w.left = 0;
@@ -1348,19 +1303,19 @@ impl Editor {
         self.cur_win = 0;
     }
 
+    fn delete_other_windows(&mut self) {
+        if self.windows.len() == 1 {
+            self.set_msg("Only 1 window");
+            return;
+        }
+        self.collapse_to_current_window();
+    }
+
     fn resize(&mut self) {
         let (rows, cols) = self.term.size();
         self.rows = rows;
         self.cols = cols;
-        let mut w = self.windows.remove(self.cur_win);
-        w.top = 0;
-        w.left = 0;
-        w.rows = rows.saturating_sub(2);
-        w.cols = cols;
-        w.reframe = true;
-        self.windows.clear();
-        self.windows.push(w);
-        self.cur_win = 0;
+        self.collapse_to_current_window();
     }
 
     // --- Document Build & View (LaTeX / Typst) ---
@@ -1576,57 +1531,14 @@ impl Editor {
 
     fn prompt_doc_command(&mut self, default: &str, choices: &[&str]) -> Option<String> {
         let prompt = format!("Command (default {}): ", default);
-        let mut buf = String::new();
-        let mut matches: Vec<&str> = Vec::new();
-        let mut match_idx: usize = 0;
-        let mut last_was_tab = false;
-
-        loop {
-            let line = format!("{}{}", prompt, buf);
-            self.render(Some((&line, line.len())));
-            let k = read_key(&self.term)?;
-            match k {
-                Key::Enter => {
-                    return Some(if buf.is_empty() {
-                        default.to_string()
-                    } else {
-                        buf
-                    });
-                }
-                Key::Ctrl(b'g') | Key::Esc => return None,
-                Key::Backspace => {
-                    buf.pop();
-                    last_was_tab = false;
-                }
-                Key::Ctrl(b'u') => {
-                    buf.clear();
-                    last_was_tab = false;
-                }
-                Key::Tab => {
-                    if !last_was_tab {
-                        let low = buf.to_ascii_lowercase();
-                        matches = choices
-                            .iter()
-                            .copied()
-                            .filter(|c| c.to_ascii_lowercase().starts_with(&low))
-                            .collect();
-                        match_idx = 0;
-                    }
-                    if !matches.is_empty() {
-                        buf = matches[match_idx].to_string();
-                        match_idx = (match_idx + 1) % matches.len();
-                    }
-                    last_was_tab = true;
-                }
-                Key::Char(ch) => {
-                    buf.push(ch);
-                    last_was_tab = false;
-                }
-                _ => {
-                    last_was_tab = false;
-                }
-            }
-        }
+        self.prompt_line(&prompt, "", Some(default), |prefix| {
+            let low = prefix.to_ascii_lowercase();
+            choices
+                .iter()
+                .filter(|c| c.to_ascii_lowercase().starts_with(&low))
+                .map(|c| (*c).to_string())
+                .collect()
+        })
     }
 
     // --- Prompts & Completion ---
@@ -1635,32 +1547,20 @@ impl Editor {
         let line = format!("{} n", prompt);
         let cursor_col = prompt.len() + 1;
         self.render(Some((&line, cursor_col)));
-        match read_key(&self.term) {
-            Some(Key::Char('y' | 'Y')) => true,
-            _ => false,
-        }
+        matches!(read_key(&self.term), Some(Key::Char('y' | 'Y')))
     }
 
-    fn prompt_input(&mut self, prompt: &str, initial: &str) -> Option<String> {
+    fn prompt_line<F>(
+        &mut self,
+        prompt: &str,
+        initial: &str,
+        default: Option<&str>,
+        mut complete: F,
+    ) -> Option<String>
+    where
+        F: FnMut(&str) -> Vec<String>,
+    {
         let mut buf = initial.to_string();
-        loop {
-            let line = format!("{}{}", prompt, buf);
-            self.render(Some((&line, line.len())));
-            match read_key(&self.term)? {
-                Key::Enter => return if buf.is_empty() { None } else { Some(buf) },
-                Key::Ctrl(b'g') | Key::Esc => return None,
-                Key::Backspace => {
-                    buf.pop();
-                }
-                Key::Ctrl(b'u') => buf.clear(),
-                Key::Char(ch) => buf.push(ch),
-                _ => {}
-            }
-        }
-    }
-
-    fn prompt_filename(&mut self, prompt: &str) -> Option<String> {
-        let mut buf = String::new();
         let mut matches: Vec<String> = Vec::new();
         let mut match_idx: usize = 0;
         let mut last_was_tab = false;
@@ -1668,14 +1568,13 @@ impl Editor {
         loop {
             let line = format!("{}{}", prompt, buf);
             self.render(Some((&line, line.len())));
-            let k = read_key(&self.term)?;
-
-            match k {
+            match read_key(&self.term)? {
                 Key::Enter => {
-                    if buf.starts_with('~') {
-                        buf = expand_tilde(&buf);
-                    }
-                    return if buf.is_empty() { None } else { Some(buf) };
+                    return if buf.is_empty() {
+                        default.map(str::to_string)
+                    } else {
+                        Some(buf)
+                    };
                 }
                 Key::Ctrl(b'g') | Key::Esc => return None,
                 Key::Backspace => {
@@ -1688,8 +1587,7 @@ impl Editor {
                 }
                 Key::Tab => {
                     if !last_was_tab {
-                        let expanded = expand_tilde(&buf);
-                        matches = complete_path(&expanded);
+                        matches = complete(&buf);
                         match_idx = 0;
                     }
                     if !matches.is_empty() {
@@ -1707,6 +1605,17 @@ impl Editor {
                 }
             }
         }
+    }
+
+    fn prompt_input(&mut self, prompt: &str, initial: &str) -> Option<String> {
+        self.prompt_line(prompt, initial, None, |_| Vec::new())
+    }
+
+    fn prompt_filename(&mut self, prompt: &str) -> Option<String> {
+        self.prompt_line(prompt, "", None, |prefix| {
+            complete_path(&expand_tilde(prefix))
+        })
+        .map(|s| expand_tilde(&s))
     }
 }
 

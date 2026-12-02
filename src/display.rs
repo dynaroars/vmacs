@@ -1,7 +1,7 @@
 use std::fmt::Write;
 
 use crate::buffer::Buffer;
-use crate::hilite::{Lang, TabConfig, Token, highlight_slice};
+use crate::extensions::hilite::{Lang, TabConfig, Token, highlight_slice};
 
 unsafe extern "C" {
     fn wcwidth(c: libc::wchar_t) -> libc::c_int;
