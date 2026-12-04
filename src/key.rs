@@ -19,6 +19,10 @@ pub enum Key {
     End,
     PageUp,
     PageDown,
+    ScrollUp(usize, usize),
+    ScrollDown(usize, usize),
+    MouseClick(usize, usize),
+    MouseIgnore,
     Resize,
     Timeout,
     Unknown,
@@ -37,7 +41,7 @@ fn utf8_len(first: u8) -> usize {
 }
 
 fn parse_csi(term: &Terminal) -> Key {
-    let mut seq = [0u8; 16];
+    let mut seq = [0u8; 32];
     let mut len = 0;
 
     while len < seq.len() {
@@ -51,6 +55,28 @@ fn parse_csi(term: &Terminal) -> Key {
             }
             _ => break,
         }
+    }
+
+    if len >= 6 && seq[0] == b'<' && matches!(seq[len - 1], b'M' | b'm') {
+        if let Ok(body) = std::str::from_utf8(&seq[1..len - 1]) {
+            let mut parts = body.split(';');
+            if let (Some(btn), Some(col), Some(row)) = (
+                parts.next().and_then(|s| s.parse::<u16>().ok()),
+                parts.next().and_then(|s| s.parse::<usize>().ok()),
+                parts.next().and_then(|s| s.parse::<usize>().ok()),
+            ) {
+                if seq[len - 1] == b'M' {
+                    return match btn {
+                        0 => Key::MouseClick(row.saturating_sub(1), col.saturating_sub(1)),
+                        64 => Key::ScrollUp(row.saturating_sub(1), col.saturating_sub(1)),
+                        65 => Key::ScrollDown(row.saturating_sub(1), col.saturating_sub(1)),
+                        _ => Key::MouseIgnore,
+                    };
+                }
+                return Key::MouseIgnore;
+            }
+        }
+        return Key::MouseIgnore;
     }
 
     match &seq[..len] {

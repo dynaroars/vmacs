@@ -45,7 +45,7 @@ impl Terminal {
         }
 
         let term = Self { orig };
-        term.write_str("\x1b[?1049h\x1b[2J\x1b[H");
+        term.write_str("\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[2J\x1b[H");
         Ok(term)
     }
 
@@ -115,7 +115,7 @@ impl Terminal {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        self.write_str("\x1b[?25h\x1b[0m\x1b[?1049l");
+        self.write_str("\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[0m\x1b[?1049l");
         unsafe {
             libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &self.orig);
         }

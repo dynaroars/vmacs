@@ -12,9 +12,16 @@ No root required (installs to `~/.local/bin/vmacs`, with automatic self-updates)
 curl -fsSL https://raw.githubusercontent.com/dynaroars/vmacs/master/install.sh | sh
 ```
 
-### Build from Source
+### Build & Install from Source
 
 Requires only a Rust toolchain (`cargo`):
+
+```sh
+./install.sh            # builds release binary and installs to ~/.local/bin/vmacs
+./install.sh --remote   # download prebuilt binary from GitHub instead
+```
+
+Or build without installing:
 
 ```sh
 cargo build --release
@@ -23,19 +30,20 @@ cargo build --release
 
 ## Features
 
-* **Fast & tiny:** ~350 KB stripped binary, zero `ncurses` dependency, single-flush ANSI rendering
+* **Fast & tiny:** ~550 KB stripped binary, pure Rust `std` + `libc` only (zero `ncurses` dependency), single-flush ANSI rendering
 * **Split panes (Emacs windows):** Horizontal (`C-x 2`) and vertical (`C-x 3`) splits, focus switching (`C-x o`), close current (`C-x 0`) or others (`C-x 1`), with independent files or synchronized views of the same buffer
 * **Multi-buffer editing:** Open files (`C-x C-f` with Tab completion), insert files (`C-x i`), write-as (`C-x C-w`), switch buffers (`C-x b` with Tab completion and previous-buffer default), kill (`C-x k`)
-* **Per-buffer undo & redo (`C-_` / `M-_`):** Coalescing undo/redo stack with exact cursor and modified-flag restoration
+* **Auto-reload external file changes:** Unmodified buffers automatically reload when changed on disk; modified buffers prompt `(o)verwrite, (r)eload, (c)ancel` on save
+* **Per-buffer Emacs undo ring (`C-_`):** Coalescing undo ring where any non-undo key breaks the chain so `C-_` reverses to redo, with exact cursor and modified-flag restoration
 * **Auto-indent on `Enter`:** Preserves leading indentation and indents one extra level after `{`, `[`, `(`, `:`
 * **Line:Col modeline:** Live `L{line}:{col}` position indicator in every window's modeline
-* **Copilot-style ghost-text autosuggest:** Instant offline buffer-word completion in dim gray (`Tab` to accept, `ESC` to dismiss), plus optional non-blocking cloud AI completion when `GEMINI_API_KEY` or `OPENAI_API_KEY` is set (override model via `VMACS_AI_MODEL`)
+* **Copilot-style ghost-text autosuggest:** Optional non-blocking cloud AI completion in dim gray (`Tab` to accept, `ESC` to dismiss, `M-n`/`M-p` to cycle) when `GEMINI_API_KEY` or `OPENAI_API_KEY` is set (override model via `VMACS_AI_MODEL`)
 * **Live incremental search (`C-s`, `C-r`):** Searches as you type with highlighted matches, wrap-around, and `C-s C-s` recall
-* **Visual region selection:** Live reverse-video highlight after `C-SPC` (`C-g` to cancel), with `C-w` cut, `M-w` copy, `C-y` yank, and `Tab` / `Shift+Tab` block indent/unindent
+* **Visual region selection:** Live reverse-video highlight after `C-SPC` (`C-g` to cancel), with `C-w` cut, `M-w` copy, `C-y` yank, `Tab` / `Shift+Tab` block indent/unindent, and `M-;` language-aware comment/uncomment
 * **Language-aware tabs:** Soft tabs (4 spaces by default; 2 spaces in Markdown/YAML/JSON/JS/TS/CSS/HTML/Ruby; literal `\t` in `Makefile`/Go)
 * **File-type-aware syntax highlighting:** Markdown, LaTeX, Typst, Rust, C/C++/JS/TS/Go/Java/Zig, Python/Shell/TOML/YAML, and clean plain text
-* **LaTeX & Typst build/watch/preview (`C-c C-c`):** AUCTeX-style smart compile & PDF view (`latexmk`/`pdflatex`/`bibtex`/`clean` for `.tex` with `% !TEX root` & `TeX-master` support; `typst compile` and live background `typst watch` for `.typ`), non-blocking builds with `*TeX output*` / `*Typst output*` log buffer (`C-c C-l`), and detached PDF preview (`C-c C-v`; override viewer via `VMACS_PDF_VIEWER` or LaTeX engine via `VMACS_LATEX_CMD`)
-* **Auto-update on startup:** Checks the latest rolling `master` build in the background (no GitHub API rate limit, no manual releases needed), downloads and atomically replaces the binary if a newer commit exists, and shows `"Updated vmacs to <sha> (restart to use)"` (set `VMACS_NO_AUTOUPDATE=1` to disable)
+* **LaTeX & Typst build/watch/preview (`C-c C-c`):** AUCTeX-style smart compile & PDF view (`latexmk`/`pdflatex`/`bibtex`/`clean` for `.tex` with `% !TEX root` & `TeX-master` support; `typst watch` auto-starts on first save of `.typ` files and stops on exit), non-blocking builds with `*TeX output*` / `*Typst output*` log buffer (`C-c C-l`), and detached PDF preview (`C-c C-v`; override viewer via `VMACS_PDF_VIEWER` or LaTeX engine via `VMACS_LATEX_CMD`)
+* **Auto-update on startup:** Checks the latest release build in the background (no GitHub API rate limit), downloads and atomically replaces the binary if a newer build exists, and shows `"Updated vmacs to <sha> (restart to use)"` (set `VMACS_NO_AUTOUPDATE=1` to disable)
 * **Native UTF-8 support**
 
 ## Key Bindings
@@ -66,14 +74,14 @@ cargo build --release
     C-w           Kill (cut) region
     M-w           Copy region
     C-y           Yank (paste)
-    C-_           Undo (Ctrl+Shift+-)
-    M-_           Redo (Alt+Shift+-)
+    M-;           Toggle comment on highlighted region (or current line)
+    C-_           Undo (Ctrl+Shift+-; break chain with C-g / movement to redo)
     Tab           Accept ghost suggestion, soft tab, or indent selected region
     Shift+Tab     Unindent current line (or selected region)
     M-n           Next / alternative ghost suggestion
     M-p           Previous ghost suggestion
     ESC           Dismiss ghost suggestion
-    C-l           Redraw screen
+    C-l           Recenter screen (center → top → bottom)
 
 ### Search
 
@@ -81,14 +89,17 @@ cargo build --release
     C-r           Incremental search backward
     Enter / ESC   Accept current match
     C-g           Abort search and return to starting point
+    M-%           Query replace (`y` replace, `n` skip, `!` replace all, `q` quit)
 
 ### Files, Buffers & Windows
 
     C-x C-f       Find file (Tab completion, ~ expansion)
+    C-x C-v       Find alternate file / reload current file from disk (`Enter` reloads current)
     C-x C-s       Save current buffer
     C-x C-w       Write buffer to a new filename
     C-x i         Insert file at point
     C-x b         Switch buffer (Tab completion; Enter toggles to previous buffer)
+    C-x C-b       List buffers (interactive: C-n/C-p move, Enter switch, k kill, q quit)
     C-x k         Kill buffer
     C-x 2         Split window horizontally (top / bottom)
     C-x 3         Split window vertically (left / right)
@@ -101,8 +112,13 @@ cargo build --release
 
     C-c C-c       Smart build/view prompt (auto-switches default to View after clean build; Tab completes commands)
     C-c C-v       Open generated PDF in system viewer (or `VMACS_PDF_VIEWER`)
-    C-c C-w       Toggle live `typst watch` background compiler (for `.typ` files)
     C-c C-l       Show `*TeX output*` / `*Typst output*` compiler log buffer
+
+## Architecture & Releasing
+
+* **Core (`src/`):** `main.rs`, `term.rs`, `key.rs`, `buffer.rs`, `display.rs`, `editor.rs`
+* **Extensions (`src/extensions/`):** `doc.rs` (LaTeX/Typst), `hilite.rs` (syntax highlighting & tab config), `suggest.rs` (AI ghost-text), `update.rs` (self-updater)
+* **Publishing a release:** CI does not run on regular pushes; run `./publish.sh [patch|minor|major|X.Y.Z]` to run tests, bump `Cargo.toml`, commit & tag `vX.Y.Z`, install locally, and push the tag so GitHub Actions builds Linux + macOS binaries for both `vX.Y.Z` and `latest`.
 
 ## License & Attribution
 

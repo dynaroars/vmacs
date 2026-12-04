@@ -56,6 +56,29 @@ pub enum Lang {
 }
 
 impl Lang {
+    pub fn comment_delimiters(name: &str) -> (&'static str, &'static str) {
+        let base = name.rsplit('/').next().unwrap_or(name);
+        if matches!(base, "Makefile" | "makefile" | "GNUmakefile" | "Dockerfile") {
+            return ("#", "");
+        }
+        let ext = match base.rsplit_once('.') {
+            Some((_, e)) => e.to_ascii_lowercase(),
+            None => return ("#", ""),
+        };
+        match ext.as_str() {
+            "rs" | "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "js" | "mjs" | "cjs"
+            | "ts" | "tsx" | "jsx" | "java" | "go" | "zig" | "cs" | "swift" | "kt" | "typ" => {
+                ("//", "")
+            }
+            "tex" | "ltx" => ("%", ""),
+            "html" | "xml" | "md" | "markdown" => ("<!--", "-->"),
+            "css" => ("/*", "*/"),
+            "sql" | "lua" | "hs" => ("--", ""),
+            "el" | "lisp" | "scm" | "clj" => (";", ""),
+            _ => ("#", ""),
+        }
+    }
+
     pub fn from_filename(name: &str) -> Self {
         let base = name.rsplit('/').next().unwrap_or(name);
         if matches!(base, "Makefile" | "makefile" | "GNUmakefile" | "Dockerfile") {

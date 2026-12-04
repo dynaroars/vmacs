@@ -62,6 +62,7 @@ pub struct DocRunner {
     rx: Receiver<DocEvent>,
     building: bool,
     watch: Option<WatchHandle>,
+    watch_disabled: bool,
     pub last_output: String,
     pub last_kind: Option<DocKind>,
     last_good_root: Option<PathBuf>,
@@ -76,6 +77,7 @@ impl DocRunner {
             rx,
             building: false,
             watch: None,
+            watch_disabled: false,
             last_output: String::new(),
             last_kind: None,
             last_good_root: None,
@@ -318,11 +320,23 @@ impl DocRunner {
             });
         }
 
+        self.watch_disabled = false;
         self.watch = Some(WatchHandle { root, child });
         Ok(format!(
-            "Started typst watch {} (C-c C-v to view, C-c C-w to stop)",
+            "Started typst watch {} (C-c C-v to view)",
             file_name
         ))
+    }
+
+    pub fn maybe_auto_watch(&mut self, root: PathBuf) -> Option<String> {
+        if self.watch.is_some()
+            || self.watch_disabled
+            || env::var("VMACS_NO_TYPST_WATCH").is_ok_and(|v| v == "1")
+            || !command_exists("typst")
+        {
+            return None;
+        }
+        self.start_typst_watch(root).ok()
     }
 
     pub fn stop_watch(&mut self) -> bool {
@@ -333,6 +347,11 @@ impl DocRunner {
         } else {
             false
         }
+    }
+
+    pub fn stop_watch_manual(&mut self) -> bool {
+        self.watch_disabled = true;
+        self.stop_watch()
     }
 
     /// Polls background build/watch events.

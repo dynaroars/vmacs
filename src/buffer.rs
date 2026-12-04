@@ -1,14 +1,17 @@
 use std::fs;
 use std::io;
+use std::time::SystemTime;
 
 const UNDO_MAX_COALESCE: usize = 20;
 
+#[derive(Clone)]
 enum UndoKind {
     Insert { len: usize, no_coalesce: bool },
     Delete { data: String },
     Replace { old_data: String, new_len: usize },
 }
 
+#[derive(Clone)]
 struct UndoEntry {
     point: usize,
     cursor: usize,
@@ -25,8 +28,9 @@ pub struct Buffer {
     pub saved_point: usize,
     pub saved_page: usize,
     pub saved_mark: Option<usize>,
-    undo_stack: Vec<UndoEntry>,
-    redo_stack: Vec<UndoEntry>,
+    pub disk_mtime: Option<SystemTime>,
+    undo_ring: Vec<UndoEntry>,
+    undo_cursor: Option<usize>,
 }
 
 impl Buffer {
@@ -40,8 +44,9 @@ impl Buffer {
             saved_point: 0,
             saved_page: 0,
             saved_mark: None,
-            undo_stack: Vec::new(),
-            redo_stack: Vec::new(),
+            disk_mtime: None,
+            undo_ring: Vec::new(),
+            undo_cursor: None,
         }
     }
 
@@ -90,28 +95,34 @@ impl Buffer {
         let len = content.len();
         self.text = content;
         self.modified = false;
-        self.undo_stack.clear();
-        self.redo_stack.clear();
+        self.disk_mtime = file_mtime(path);
+        self.undo_ring.clear();
+        self.undo_cursor = None;
         Ok(len)
     }
 
     pub fn save_file(&mut self, path: &str) -> io::Result<usize> {
         fs::write(path, self.text.as_bytes())?;
         self.modified = false;
-        for u in &mut self.undo_stack {
+        self.disk_mtime = file_mtime(path);
+        for u in &mut self.undo_ring {
             u.was_modified = true;
         }
-        for r in &mut self.redo_stack {
-            r.was_modified = true;
-        }
         Ok(self.text.len())
+    }
+
+    pub fn changed_on_disk(&self) -> bool {
+        let (Some(path), Some(saved)) = (self.fname.as_deref(), self.disk_mtime) else {
+            return false;
+        };
+        file_mtime(path).is_some_and(|cur| cur != saved)
     }
 
     pub fn insert_char(&mut self, pt: usize, ch: char) -> (usize, isize) {
         let pt = self.clamp_boundary(pt);
         let new_len = ch.len_utf8();
-        let coalesced = if ch != '\n' {
-            if let Some(top) = self.undo_stack.last_mut() {
+        let coalesced = if ch != '\n' && self.undo_cursor.is_none() {
+            if let Some(top) = self.undo_ring.last_mut() {
                 if let UndoKind::Insert {
                     ref mut len,
                     no_coalesce: false,
@@ -134,7 +145,7 @@ impl Buffer {
         };
 
         if !coalesced {
-            self.undo_stack.push(UndoEntry {
+            self.undo_ring.push(UndoEntry {
                 point: pt,
                 cursor: pt,
                 was_modified: self.modified,
@@ -147,7 +158,7 @@ impl Buffer {
 
         self.text.insert(pt, ch);
         self.modified = true;
-        self.redo_stack.clear();
+        self.undo_cursor = None;
         (pt + new_len, new_len as isize)
     }
 
@@ -157,7 +168,7 @@ impl Buffer {
             return (pt, 0);
         }
         if record_undo {
-            self.undo_stack.push(UndoEntry {
+            self.undo_ring.push(UndoEntry {
                 point: pt,
                 cursor: pt,
                 was_modified: self.modified,
@@ -167,7 +178,7 @@ impl Buffer {
                 },
             });
             self.modified = true;
-            self.redo_stack.clear();
+            self.undo_cursor = None;
         }
         self.text.insert_str(pt, s);
         (pt + s.len(), s.len() as isize)
@@ -180,7 +191,7 @@ impl Buffer {
             return (String::new(), 0);
         }
         let removed = self.text[start..end].to_string();
-        self.undo_stack.push(UndoEntry {
+        self.undo_ring.push(UndoEntry {
             point: start,
             cursor,
             was_modified: self.modified,
@@ -190,7 +201,7 @@ impl Buffer {
         });
         self.text.drain(start..end);
         self.modified = true;
-        self.redo_stack.clear();
+        self.undo_cursor = None;
         let delta = -(removed.len() as isize);
         (removed, delta)
     }
@@ -206,7 +217,7 @@ impl Buffer {
         let end = self.clamp_boundary(end);
         let old_data = self.text[start..end].to_string();
         let old_len = old_data.len();
-        self.undo_stack.push(UndoEntry {
+        self.undo_ring.push(UndoEntry {
             point: start,
             cursor,
             was_modified: self.modified,
@@ -217,7 +228,7 @@ impl Buffer {
         });
         self.text.replace_range(start..end, replacement);
         self.modified = true;
-        self.redo_stack.clear();
+        self.undo_cursor = None;
         replacement.len() as isize - old_len as isize
     }
 
@@ -274,34 +285,80 @@ impl Buffer {
         (reverse_entry, new_cursor, pt, delta)
     }
 
+    pub fn break_undo_chain(&mut self) {
+        self.undo_cursor = None;
+    }
+
     pub fn undo(&mut self, current_cursor: usize) -> Option<(usize, usize, isize)> {
-        let entry = self.undo_stack.pop()?;
+        let idx = match self.undo_cursor {
+            Some(0) => return None,
+            Some(i) => i - 1,
+            None => self.undo_ring.len().checked_sub(1)?,
+        };
+        let entry = self.undo_ring[idx].clone();
         let (rev, new_cursor, pt, delta) = self.apply_history(entry, current_cursor);
-        self.redo_stack.push(rev);
+        self.undo_ring.push(rev);
+        self.undo_cursor = Some(idx);
         Some((new_cursor, pt, delta))
     }
 
-    pub fn redo(&mut self, current_cursor: usize) -> Option<(usize, usize, isize)> {
-        let entry = self.redo_stack.pop()?;
-        let (rev, new_cursor, pt, delta) = self.apply_history(entry, current_cursor);
-        self.undo_stack.push(rev);
-        Some((new_cursor, pt, delta))
-    }
-
-    pub fn search_forward(&self, start: usize, needle: &str) -> Option<usize> {
-        if needle.is_empty() {
-            return Some(start);
-        }
+    pub fn search_forward(&self, start: usize, needle: &str) -> Option<(usize, usize)> {
         let start = self.clamp_boundary(start);
-        self.text[start..].find(needle).map(|i| start + i + needle.len())
+        if needle.is_empty() {
+            return Some((start, start));
+        }
+        let case_sensitive = needle.chars().any(|c| c.is_uppercase());
+        if case_sensitive {
+            return self.text[start..]
+                .find(needle)
+                .map(|i| (start + i, start + i + needle.len()));
+        }
+        if needle.is_ascii() {
+            let hay = &self.text.as_bytes()[start..];
+            let nb = needle.as_bytes();
+            return hay
+                .windows(nb.len())
+                .position(|w| w.eq_ignore_ascii_case(nb))
+                .map(|i| (start + i, start + i + nb.len()));
+        }
+        let hay = &self.text[start..];
+        for (i, _) in hay.char_indices() {
+            if let Some(len) = match_case_insensitive_prefix(&hay[i..], needle) {
+                return Some((start + i, start + i + len));
+            }
+        }
+        None
     }
 
-    pub fn search_backward(&self, start: usize, needle: &str) -> Option<usize> {
-        if needle.is_empty() {
-            return Some(start);
-        }
+    pub fn search_backward(&self, start: usize, needle: &str) -> Option<(usize, usize)> {
         let end = self.clamp_boundary(start);
-        self.text[..end].rfind(needle)
+        if needle.is_empty() {
+            return Some((end, end));
+        }
+        let case_sensitive = needle.chars().any(|c| c.is_uppercase());
+        if case_sensitive {
+            return self.text[..end]
+                .rfind(needle)
+                .map(|i| (i, i + needle.len()));
+        }
+        if needle.is_ascii() {
+            let hay = &self.text.as_bytes()[..end];
+            let nb = needle.as_bytes();
+            return hay
+                .windows(nb.len())
+                .rposition(|w| w.eq_ignore_ascii_case(nb))
+                .map(|i| (i, i + nb.len()));
+        }
+        let hay = &self.text[..end];
+        let mut last = None;
+        for (i, _) in hay.char_indices() {
+            if let Some(len) = match_case_insensitive_prefix(&hay[i..], needle) {
+                if i + len <= end {
+                    last = Some((i, i + len));
+                }
+            }
+        }
+        last
     }
 
     pub fn line_to_point(&self, target_line: usize) -> Option<usize> {
@@ -321,5 +378,103 @@ impl Buffer {
             }
         }
         None
+    }
+}
+
+fn match_case_insensitive_prefix(hay: &str, needle: &str) -> Option<usize> {
+    let mut hay_chars = hay.chars();
+    let mut matched_bytes = 0;
+    for nc in needle.chars() {
+        let hc = hay_chars.next()?;
+        if !hc.to_lowercase().eq(nc.to_lowercase()) {
+            return None;
+        }
+        matched_bytes += hc.len_utf8();
+    }
+    Some(matched_bytes)
+}
+
+fn file_mtime(path: &str) -> Option<SystemTime> {
+    fs::metadata(path).ok()?.modified().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn detects_external_change_on_disk() {
+        let path = std::env::temp_dir().join(format!("vmacs_mtime_test_{}", std::process::id()));
+        let path_str = path.to_str().unwrap();
+        fs::write(&path, "v1").unwrap();
+
+        let mut buf = Buffer::new(1, path_str.to_string(), Some(path_str.to_string()));
+        buf.load_file(path_str).unwrap();
+        assert!(!buf.changed_on_disk());
+
+        // Simulate an external change by shifting stored mtime backwards
+        buf.disk_mtime = buf.disk_mtime.map(|t| t - Duration::from_secs(2));
+        assert!(buf.changed_on_disk());
+
+        buf.save_file(path_str).unwrap();
+        assert!(!buf.changed_on_disk());
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn smart_case_search_forward_and_backward() {
+        let mut buf = Buffer::new(1, "t".into(), None);
+        buf.text = "Hello world HELLO café CAFÉ".to_string();
+
+        // Lowercase needle -> case-insensitive
+        assert_eq!(buf.search_forward(0, "hello"), Some((0, 5)));
+        assert_eq!(buf.search_forward(1, "hello"), Some((12, 17)));
+        assert_eq!(buf.search_backward(buf.len(), "hello"), Some((12, 17)));
+
+        // Uppercase in needle -> case-sensitive
+        assert_eq!(buf.search_forward(0, "HELLO"), Some((12, 17)));
+        assert_eq!(buf.search_backward(buf.len(), "Hello"), Some((0, 5)));
+
+        // Non-ASCII lowercase needle -> case-insensitive
+        assert_eq!(buf.search_forward(0, "café"), Some((18, 23)));
+        assert_eq!(buf.search_forward(19, "café"), Some((24, 29)));
+        assert_eq!(buf.search_backward(buf.len(), "café"), Some((24, 29)));
+        assert_eq!(buf.search_forward(0, "CAFÉ"), Some((24, 29)));
+    }
+
+    #[test]
+    fn emacs_undo_ring_reverses_and_preserves_branches() {
+        let mut buf = Buffer::new(1, "t".into(), None);
+        buf.insert_str(0, "a", true);
+        buf.insert_str(1, "b", true);
+        buf.insert_str(2, "c", true);
+        assert_eq!(buf.text, "abc");
+
+        // Undo twice: "abc" -> "ab" -> "a"
+        buf.undo(3).unwrap();
+        assert_eq!(buf.text, "ab");
+        buf.undo(2).unwrap();
+        assert_eq!(buf.text, "a");
+
+        // Break undo chain (e.g. C-g or cursor move): next C-_ redoes!
+        buf.break_undo_chain();
+        buf.undo(1).unwrap();
+        assert_eq!(buf.text, "ab");
+        buf.undo(2).unwrap();
+        assert_eq!(buf.text, "abc");
+
+        // Undo once ("ab"), then make a new edit ("abx") — old "c" is still recoverable!
+        buf.break_undo_chain();
+        buf.undo(3).unwrap();
+        assert_eq!(buf.text, "ab");
+        buf.insert_str(2, "x", true);
+        assert_eq!(buf.text, "abx");
+
+        buf.undo(3).unwrap();
+        assert_eq!(buf.text, "ab");
+        buf.undo(2).unwrap();
+        assert_eq!(buf.text, "abc");
     }
 }

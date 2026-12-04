@@ -203,6 +203,11 @@ pub fn render_window(
     } else {
         None
     };
+    let bracket_pair = if is_current && search_hl.is_none() && region.is_none() {
+        find_matching_bracket(buf.text.as_bytes(), win.point)
+    } else {
+        None
+    };
 
     for attempt in 0..2 {
         let start_out_len = out.len();
@@ -237,7 +242,7 @@ pub fn render_window(
                         if at_eol && !gtext.is_empty() && i < win.top + win.rows {
                             let first_line = gtext.split('\n').next().unwrap_or("");
                             if !first_line.is_empty() && j < cols {
-                                out.push_str("\x1b[0;2;90m");
+                                out.push_str("\x1b[0;38;5;244m");
                                 last_style = None;
                                 for gch in first_line.chars() {
                                     let gw = char_width(gch, j, tw);
@@ -269,13 +274,16 @@ pub fn render_window(
                 2
             } else if region.is_some_and(|(s, e)| scan >= s && scan < e) {
                 1
+            } else if bracket_pair.is_some_and(|(a, b)| scan == a || scan == b) {
+                3
             } else {
                 0
             };
             let hl_ansi = |tok: Token, mode: u8| -> &'static str {
                 match mode {
-                    2 => "\x1b[0;30;43m", // black on yellow for search match
-                    1 => "\x1b[0;7m",     // reverse video for region
+                    3 => "\x1b[0;1;30;46m", // bold black on cyan for matching bracket
+                    2 => "\x1b[0;30;43m",   // black on yellow for search match
+                    1 => "\x1b[0;7m",       // reverse video for region
                     _ => tok.ansi(),
                 }
             };
@@ -398,9 +406,6 @@ fn render_modeline(
     cols: usize,
     has_right_border: bool,
 ) {
-    let lch = if is_current { '=' } else { '-' };
-    let mch = if buf.modified { '*' } else { lch };
-
     let cur_line = buf.text[..win.point.min(buf.len())]
         .bytes()
         .filter(|&b| b == b'\n')
@@ -409,14 +414,21 @@ fn render_modeline(
     let ls = lnstart(buf, win.point);
     let cur_col = buf.text[ls..win.point.min(buf.len())].chars().count() + 1;
 
-    let left_part = format!("{}{} vmacs: {}{} {}", lch, mch, lch, lch, buf.display_name());
-    let right_part = format!(" L{}:{} {}{}", cur_line, cur_col, lch, lch);
+    let mod_mark = if buf.modified { " *" } else { "" };
+    let left_part = format!(" {}{}", buf.display_name(), mod_mark);
+    let right_part = format!("L{}:{} ", cur_line, cur_col);
 
+    let bar_style = if is_current {
+        "\x1b[0;30;47m"
+    } else {
+        "\x1b[0;38;5;248;48;5;238m"
+    };
     let _ = write!(
         out,
-        "\x1b[{};{}H\x1b[0;30;47m",
+        "\x1b[{};{}H{}",
         win.top + win.rows + 1,
-        win.left + 1
+        win.left + 1,
+        bar_style
     );
 
     let right_w = right_part.len();
@@ -434,13 +446,13 @@ fn render_modeline(
 
     if cols >= right_w {
         while written < cols - right_w {
-            out.push(lch);
+            out.push(' ');
             written += 1;
         }
         out.push_str(&right_part);
     } else {
         while written < cols {
-            out.push(lch);
+            out.push(' ');
             written += 1;
         }
     }
@@ -451,16 +463,220 @@ fn render_modeline(
     out.push_str("\x1b[0m");
 }
 
-pub fn render_msgline(out: &mut String, rows: usize, cols: usize, msg: &str) {
-    let _ = write!(out, "\x1b[{};1H\x1b[0;37m", rows);
-    let mut written = 0;
-    for ch in msg.chars() {
-        let w = char_width(ch, written, 4);
-        if written + w > cols {
+fn write_clipped(out: &mut String, text: &str, start_col: usize, max_col: usize) -> usize {
+    let mut col = start_col;
+    for ch in text.chars() {
+        let w = char_width(ch, col, 4);
+        if col + w > max_col {
             break;
         }
         out.push(ch);
-        written += w;
+        col += w;
     }
+    col - start_col
+}
+
+fn render_overlay_header(out: &mut String, row: usize, cols: usize, title: &str) {
+    let _ = write!(out, "\x1b[{};1H\x1b[7m", row);
+    let written = write_clipped(out, title, 0, cols);
+    for _ in written..cols {
+        out.push(' ');
+    }
+    out.push_str("\x1b[0m");
+}
+
+pub fn render_msgline(out: &mut String, rows: usize, cols: usize, msg: &str) {
+    let _ = write!(out, "\x1b[{};1H\x1b[0;1m", rows);
+    write_clipped(out, msg, 0, cols);
     out.push_str("\x1b[K\x1b[0m");
+}
+
+pub fn render_completions(out: &mut String, rows: usize, cols: usize, items: &[String]) {
+    if items.is_empty() || rows < 4 || cols < 4 {
+        return;
+    }
+
+    let dir_prefix = items
+        .first()
+        .and_then(|s| s.strip_suffix('/').unwrap_or(s).rfind('/').map(|i| &s[..=i]))
+        .filter(|p| items.iter().all(|s| s.starts_with(p)))
+        .unwrap_or("");
+    let labels: Vec<&str> = items
+        .iter()
+        .map(|s| s.strip_prefix(dir_prefix).unwrap_or(s))
+        .collect();
+
+    let max_label = labels
+        .iter()
+        .map(|s| s.chars().fold(0, |w, ch| w + char_width(ch, w, 4)))
+        .max()
+        .unwrap_or(1);
+    let col_w = (max_label + 2).min(cols);
+    let num_cols = (cols / col_w).max(1);
+    let total_rows = labels.len().div_ceil(num_cols);
+    let shown_rows = total_rows.min((rows / 2).clamp(1, 12).min(rows.saturating_sub(3)));
+    let truncated = total_rows > shown_rows;
+    let start_row = rows.saturating_sub(1 + shown_rows);
+
+    let header = if dir_prefix.is_empty() {
+        format!(" Completions ({}) ", items.len())
+    } else {
+        format!(" Completions in {} ({}) ", dir_prefix, items.len())
+    };
+    render_overlay_header(out, start_row, cols, &header);
+
+    for r in 0..shown_rows {
+        let _ = write!(out, "\x1b[{};1H\x1b[0m", start_row + 1 + r);
+        if truncated && r + 1 == shown_rows {
+            let more = format!("  ... ({} more)", labels.len().saturating_sub(r * num_cols));
+            out.push_str("\x1b[90m");
+            write_clipped(out, &more, 0, cols);
+            out.push_str("\x1b[K\x1b[0m");
+            continue;
+        }
+        let mut line_col = 0;
+        for c in 0..num_cols {
+            let Some(&label) = labels.get(r * num_cols + c) else {
+                break;
+            };
+            let is_dir = label.ends_with('/');
+            if is_dir {
+                out.push_str("\x1b[1;36m");
+            }
+            let cell_w = write_clipped(out, label, line_col, cols);
+            if is_dir {
+                out.push_str("\x1b[0m");
+            }
+            line_col += cell_w;
+            if c + 1 < num_cols {
+                for _ in 0..col_w.saturating_sub(cell_w).min(cols.saturating_sub(line_col)) {
+                    out.push(' ');
+                    line_col += 1;
+                }
+            }
+        }
+        out.push_str("\x1b[K\x1b[0m");
+    }
+}
+
+pub fn render_buffer_list(
+    out: &mut String,
+    rows: usize,
+    cols: usize,
+    entries: &[(bool, bool, String, usize)],
+    selected: usize,
+) {
+    if entries.is_empty() || rows < 4 || cols < 8 {
+        return;
+    }
+
+    let shown_rows = entries
+        .len()
+        .min((rows / 2).clamp(1, 14).min(rows.saturating_sub(3)));
+    let scroll = (selected + 1).saturating_sub(shown_rows);
+    let start_row = rows.saturating_sub(1 + shown_rows);
+
+    let header = format!(
+        " *Buffer List* ({}) — RET: switch  k: kill  q: quit ",
+        entries.len()
+    );
+    render_overlay_header(out, start_row, cols, &header);
+
+    for r in 0..shown_rows {
+        let idx = scroll + r;
+        let (is_cur, is_mod, ref name, size) = entries[idx];
+        let style = if idx == selected { "\x1b[7m" } else { "\x1b[0m" };
+        let _ = write!(out, "\x1b[{};1H{}", start_row + 1 + r, style);
+
+        let left = format!(
+            " {}{}  {}",
+            if is_cur { '.' } else { ' ' },
+            if is_mod { '*' } else { ' ' },
+            name
+        );
+        let right = format!("{} B ", size);
+        let col = write_clipped(out, &left, 0, cols.saturating_sub(right.len() + 1));
+        if cols > col + right.len() {
+            for _ in 0..(cols - col - right.len()) {
+                out.push(' ');
+            }
+            out.push_str(&right);
+        } else {
+            for _ in col..cols {
+                out.push(' ');
+            }
+        }
+        out.push_str("\x1b[0m");
+    }
+}
+
+fn find_matching_bracket(bytes: &[u8], point: usize) -> Option<(usize, usize)> {
+    const MAX_SCAN: usize = 65_536;
+    let classify = |b: u8| -> Option<(u8, bool)> {
+        match b {
+            b'(' => Some((b')', true)),
+            b'[' => Some((b']', true)),
+            b'{' => Some((b'}', true)),
+            b')' => Some((b'(', false)),
+            b']' => Some((b'[', false)),
+            b'}' => Some((b'{', false)),
+            _ => None,
+        }
+    };
+
+    let (pos, open, target, forward) = if let Some((t, fwd)) = bytes.get(point).copied().and_then(classify) {
+        (point, bytes[point], t, fwd)
+    } else if point > 0 {
+        let b = bytes[point - 1];
+        let (t, fwd) = classify(b)?;
+        if fwd {
+            return None;
+        }
+        (point - 1, b, t, false)
+    } else {
+        return None;
+    };
+
+    let mut depth = 0usize;
+    if forward {
+        let limit = bytes.len().min(pos + MAX_SCAN);
+        for i in (pos + 1)..limit {
+            if bytes[i] == open {
+                depth += 1;
+            } else if bytes[i] == target {
+                if depth == 0 {
+                    return Some((pos, i));
+                }
+                depth -= 1;
+            }
+        }
+    } else {
+        let start = pos.saturating_sub(MAX_SCAN);
+        for i in (start..pos).rev() {
+            if bytes[i] == open {
+                depth += 1;
+            } else if bytes[i] == target {
+                if depth == 0 {
+                    return Some((i, pos));
+                }
+                depth -= 1;
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_nested_brackets() {
+        let s = b"fn foo(a: [usize; 2]) { bar() }";
+        assert_eq!(find_matching_bracket(s, 6), Some((6, 20)));
+        assert_eq!(find_matching_bracket(s, 20), Some((6, 20)));
+        assert_eq!(find_matching_bracket(s, 21), Some((6, 20))); // cursor right after ')'
+        assert_eq!(find_matching_bracket(s, 22), Some((22, 30)));
+        assert_eq!(find_matching_bracket(s, 0), None);
+    }
 }
