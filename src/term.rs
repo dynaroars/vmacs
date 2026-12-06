@@ -17,6 +17,7 @@ pub enum ReadByte {
 
 pub struct Terminal {
     orig: libc::termios,
+    pub light_bg: bool,
 }
 
 impl Terminal {
@@ -44,9 +45,41 @@ impl Terminal {
             libc::sigaction(libc::SIGWINCH, &sa, std::ptr::null_mut());
         }
 
-        let term = Self { orig };
-        term.write_str("\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[2J\x1b[H");
+        let mut term = Self {
+            orig,
+            light_bg: false,
+        };
+        term.light_bg = term.detect_light_bg();
+        term.write_str("\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?2004h\x1b[2J\x1b[H");
         Ok(term)
+    }
+
+    fn detect_light_bg(&self) -> bool {
+        // Query terminal background color via OSC 11 (e.g. "\x1b]11;rgb:ffff/ffff/ffff\x07").
+        self.write_str("\x1b]11;?\x07");
+        let mut resp = Vec::with_capacity(64);
+        for _ in 0..64 {
+            match self.read_byte(30) {
+                ReadByte::Byte(b) => {
+                    resp.push(b);
+                    if b == 0x07 || resp.ends_with(b"\x1b\\") {
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+        if let Ok(s) = std::str::from_utf8(&resp) {
+            if let Some(is_light) = parse_osc11_light(s) {
+                return is_light;
+            }
+        }
+        if let Ok(fgbg) = std::env::var("COLORFGBG") {
+            if let Some(bg) = fgbg.rsplit(';').next().and_then(|v| v.parse::<u8>().ok()) {
+                return bg >= 7;
+            }
+        }
+        false
     }
 
     pub fn size(&self) -> (usize, usize) {
@@ -115,9 +148,38 @@ impl Terminal {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        self.write_str("\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[0m\x1b[?1049l");
+        self.write_str("\x1b[?2004l\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[0m\x1b[?1049l");
         unsafe {
             libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &self.orig);
         }
+    }
+}
+
+fn parse_osc11_light(resp: &str) -> Option<bool> {
+    let rgb = resp.split("rgb:").nth(1)?;
+    let mut parts = rgb.split('/');
+    let parse_ch = |s: &str| -> Option<u32> {
+        let hex: String = s.chars().take_while(|c| c.is_ascii_hexdigit()).take(2).collect();
+        if hex.is_empty() {
+            return None;
+        }
+        let val = u32::from_str_radix(&hex, 16).ok()?;
+        Some(if hex.len() == 1 { val * 17 } else { val })
+    };
+    let r = parse_ch(parts.next()?)?;
+    let g = parse_ch(parts.next()?)?;
+    let b = parse_ch(parts.next()?)?;
+    Some(299 * r + 587 * g + 114 * b > 128_000)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn osc11_detects_light_and_dark_backgrounds() {
+        assert_eq!(parse_osc11_light("\x1b]11;rgb:ffff/ffff/ffff\x07"), Some(true));
+        assert_eq!(parse_osc11_light("\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\"), Some(false));
+        assert_eq!(parse_osc11_light("garbage"), None);
     }
 }

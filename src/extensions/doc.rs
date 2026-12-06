@@ -269,8 +269,16 @@ impl DocRunner {
             .ok_or_else(|| "Invalid filename".to_string())?
             .to_string();
 
-        let mut child = Command::new("typst")
-            .args(["watch", &file_name])
+        let has_gui = env::var("DISPLAY").is_ok()
+            || env::var("WAYLAND_DISPLAY").is_ok()
+            || cfg!(target_os = "macos");
+        let mut cmd = Command::new("typst");
+        cmd.arg("watch");
+        if has_gui {
+            cmd.arg("--open");
+        }
+        let mut child = cmd
+            .arg(&file_name)
             .current_dir(&work_dir)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -663,6 +671,208 @@ fn strip_ansi(s: &str) -> String {
         }
     }
     out
+}
+
+impl crate::editor::Editor {
+    pub(crate) fn on_doc_saved(&mut self, id: usize, path: &str) -> Option<String> {
+        if DocKind::from_filename(path) == Some(DocKind::Typst) {
+            let root = resolve_root(path, &self.buf(id).text, DocKind::Typst);
+            return self.doc.maybe_auto_watch(root);
+        }
+        None
+    }
+
+    pub(crate) fn poll_doc(&mut self) -> bool {
+        let (msg, log_updated) = self.doc.poll();
+        let mut changed = false;
+        if log_updated {
+            self.sync_doc_log_buffer();
+            changed = true;
+        }
+        if let Some(m) = msg {
+            self.set_msg(m);
+            changed = true;
+        }
+        changed
+    }
+
+    fn current_doc(&self) -> Option<(DocKind, PathBuf)> {
+        let id = self.cur_buf_id();
+        let b = self.buf(id);
+        let fname = b.fname.as_deref()?;
+        let kind = DocKind::from_filename(fname)?;
+        let root = resolve_root(fname, &b.text, kind);
+        Some((kind, root))
+    }
+
+    fn save_if_modified(&mut self, id: usize) -> bool {
+        if !self.buf(id).modified {
+            return true;
+        }
+        let Some(path) = self.buf(id).fname.clone() else {
+            self.set_msg("Save buffer first (C-x C-s)");
+            return false;
+        };
+        self.save_buffer_with_conflict_check(id, &path)
+    }
+
+    pub(crate) fn doc_command(&mut self) {
+        let Some((kind, root)) = self.current_doc() else {
+            self.set_msg("Not a LaTeX (.tex) or Typst (.typ) file");
+            return;
+        };
+        let id = self.cur_buf_id();
+        let modified = self.buf(id).modified;
+        let default = self.doc.default_command(kind, &root, modified);
+        let choices = self.doc.command_choices(kind, &root);
+
+        let Some(cmd) = self.prompt_doc_command(default, &choices) else {
+            self.set_msg("Quit");
+            return;
+        };
+
+        match cmd.to_ascii_lowercase().as_str() {
+            "view" => match open_pdf(&root) {
+                Ok(m) | Err(m) => self.set_msg(m),
+            },
+            "clean" => {
+                let m = clean_latex_aux(&root);
+                self.set_msg(m);
+            }
+            "watch" => {
+                if kind != DocKind::Typst {
+                    self.set_msg("Watch mode is for Typst (.typ) files");
+                    return;
+                }
+                if !self.save_if_modified(id) {
+                    return;
+                }
+                match self.doc.start_typst_watch(root) {
+                    Ok(m) | Err(m) => self.set_msg(m),
+                }
+            }
+            "stop" => {
+                if self.doc.stop_watch_manual() {
+                    self.set_msg("Stopped typst watch");
+                } else {
+                    self.set_msg("No watch process running");
+                }
+            }
+            _ => {
+                if !self.save_if_modified(id) {
+                    return;
+                }
+                match self.doc.start_build(kind, root, &cmd) {
+                    Ok(m) | Err(m) => self.set_msg(m),
+                }
+            }
+        }
+    }
+
+    pub(crate) fn doc_view(&mut self) {
+        let Some((_, root)) = self.current_doc() else {
+            self.set_msg("Not a LaTeX (.tex) or Typst (.typ) file");
+            return;
+        };
+        match open_pdf(&root) {
+            Ok(m) | Err(m) => self.set_msg(m),
+        }
+    }
+
+    pub(crate) fn doc_show_log(&mut self) {
+        let Some(kind) = self
+            .doc
+            .last_kind
+            .or_else(|| self.current_doc().map(|(k, _)| k))
+        else {
+            self.set_msg("No build output yet");
+            return;
+        };
+        if self.doc.last_output.is_empty() {
+            self.set_msg("No build output yet");
+            return;
+        }
+
+        let buf_name = kind.log_buffer_name();
+        let log_id = if let Some(id) = self.find_buffer_id(buf_name) {
+            id
+        } else {
+            self.create_buffer(buf_name.to_string(), None)
+        };
+        let output_text = self.doc.last_output.clone();
+        {
+            let b = self.buf_mut(log_id);
+            b.text = output_text;
+            b.modified = false;
+            b.saved_point = b.text.len();
+            b.saved_page = 0;
+            b.saved_mark = None;
+        }
+
+        if let Some(win_idx) = self.windows.iter().position(|w| w.buf_id == log_id) {
+            self.cur_win = win_idx;
+            let len = self.buf(log_id).len();
+            self.windows[win_idx].point = len;
+            self.windows[win_idx].reframe = true;
+            return;
+        }
+
+        if self.windows.len() == 1 && self.windows[0].rows >= 6 {
+            self.split_window_below();
+            self.cur_win = 1;
+            self.switch_window_buffer(log_id);
+        } else {
+            let target_win = if self.windows.len() > 1 {
+                (self.cur_win + 1) % self.windows.len()
+            } else {
+                self.cur_win
+            };
+            self.cur_win = target_win;
+            self.switch_window_buffer(log_id);
+        }
+        let len = self.buf(log_id).len();
+        self.windows[self.cur_win].point = len;
+        self.windows[self.cur_win].reframe = true;
+    }
+
+    fn sync_doc_log_buffer(&mut self) {
+        let Some(kind) = self.doc.last_kind else {
+            return;
+        };
+        let buf_name = kind.log_buffer_name();
+        let Some(log_id) = self.find_buffer_id(buf_name) else {
+            return;
+        };
+        let new_text = self.doc.last_output.clone();
+        let new_len = new_text.len();
+        {
+            let b = self.buf_mut(log_id);
+            b.text = new_text;
+            b.modified = false;
+            b.saved_point = b.saved_point.min(new_len);
+            b.saved_page = b.saved_page.min(new_len);
+        }
+        for w in &mut self.windows {
+            if w.buf_id == log_id {
+                w.point = new_len;
+                w.page = w.page.min(new_len);
+                w.mark = None;
+                w.reframe = true;
+            }
+        }
+    }
+
+    fn prompt_doc_command(&mut self, default: &str, choices: &[&str]) -> Option<String> {
+        let prompt = format!("Command (default {}): ", default);
+        self.prompt_line(&prompt, "", Some(default), |prefix| {
+            let low = prefix.to_ascii_lowercase();
+            choices
+                .iter()
+                .filter(|c| c.to_ascii_lowercase().starts_with(&low))
+                .map(|c| (*c).to_string())
+                .collect()
+        })
+    }
 }
 
 #[cfg(test)]

@@ -1,41 +1,45 @@
 use std::fmt::Write;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::buffer::Buffer;
 use crate::display::{
-    Window, char_width, dndn, lncolumn, lnstart, render_buffer_list, render_completions,
-    render_msgline, render_window, segstart, upup,
+    Overlay, OverlayRow, Window, char_width, dndn, lncolumn, lnstart, render_completions,
+    render_msgline, render_overlay, render_window, segstart, upup,
 };
-use crate::extensions::doc::{DocKind, DocRunner, clean_latex_aux, open_pdf, resolve_root};
+use crate::extensions::ai::AiAssistant;
+use crate::extensions::clipboard;
+use crate::extensions::doc::DocRunner;
 use crate::extensions::hilite::{Lang, TabConfig};
-use crate::extensions::suggest::Suggester;
-use crate::extensions::update::Updater;
+use crate::extensions::recent;
+use crate::extensions::todo::{self, EnterAction};
+use crate::extensions::update::{self, Updater};
 use crate::key::{Key, read_key, read_key_timeout};
 use crate::term::Terminal;
 
 pub struct Editor {
-    term: Terminal,
+    pub(crate) term: Terminal,
     rows: usize,
     cols: usize,
     buffers: Vec<Buffer>,
     next_buf_id: usize,
-    windows: Vec<Window>,
-    cur_win: usize,
+    pub(crate) windows: Vec<Window>,
+    pub(crate) cur_win: usize,
     last_buf_id: Option<usize>,
     scrap: String,
     last_was_kill: bool,
     goal_col: Option<usize>,
     recenter_state: u8,
     completions: Vec<String>,
-    buffer_list_sel: Option<usize>,
+    pub(crate) overlay: Option<Overlay>,
     msg: Option<String>,
     search_text: String,
-    suggester: Suggester,
+    pub(crate) ai: AiAssistant,
     updater: Updater,
-    doc: DocRunner,
+    pub(crate) doc: DocRunner,
     last_mtime_check: Instant,
+    started_at: Instant,
     done: bool,
 }
 
@@ -58,20 +62,28 @@ impl Editor {
             goal_col: None,
             recenter_state: 0,
             completions: Vec::new(),
-            buffer_list_sel: None,
+            overlay: None,
             msg: None,
             search_text: String::new(),
-            suggester: Suggester::new(),
+            ai: AiAssistant::new(),
             updater: Updater::spawn(),
             doc: DocRunner::new(),
             last_mtime_check: Instant::now(),
+            started_at: Instant::now(),
             done: false,
         };
 
+        let mut initial_point = 0usize;
         let buf_id = if let Some(path) = initial_file {
             let id = ed.create_buffer(path.to_string(), Some(path.to_string()));
             match ed.buf_mut(id).load_file(path) {
-                Ok(n) => ed.set_msg(format!("File \"{}\" {} bytes read.", path, n)),
+                Ok(n) => {
+                    recent::record(path);
+                    if let Some(pt) = recent::load_place(path) {
+                        initial_point = ed.buf(id).clamp_boundary(pt);
+                    }
+                    ed.set_msg(format!("File \"{}\" {} bytes read.", path, n));
+                }
                 Err(_) => ed.set_msg(format!("New file {}", path)),
             }
             id
@@ -79,8 +91,12 @@ impl Editor {
             ed.create_buffer("*scratch*".to_string(), None)
         };
 
-        ed.windows
-            .push(Window::new(buf_id, 0, 0, rows.saturating_sub(2), cols));
+        let mut win = Window::new(buf_id, 0, 0, rows.saturating_sub(2), cols);
+        if initial_point > 0 {
+            win.point = initial_point;
+            win.reframe = true;
+        }
+        ed.windows.push(win);
         Ok(ed)
     }
 
@@ -92,7 +108,7 @@ impl Editor {
                 need_render = false;
             }
             let timeout =
-                if self.suggester.is_active() || self.updater.is_active() || self.doc.is_active() {
+                if self.ai.is_active() || self.updater.is_active() || self.doc.is_active() {
                     50
                 } else if self.buffers.iter().any(|b| b.fname.is_some()) {
                     500
@@ -103,7 +119,7 @@ impl Editor {
                 break;
             };
             if key == Key::Timeout {
-                if self.suggester.poll() {
+                if self.ai.poll() {
                     need_render = true;
                 }
                 if let Some(umsg) = self.updater.poll() {
@@ -126,9 +142,24 @@ impl Editor {
             self.handle_key(key);
             need_render = true;
         }
+        self.save_all_places();
     }
 
-    fn create_buffer(&mut self, name: String, fname: Option<String>) -> usize {
+    fn save_all_places(&self) {
+        for b in &self.buffers {
+            if let Some(ref fname) = b.fname {
+                let pt = self
+                    .windows
+                    .iter()
+                    .find(|w| w.buf_id == b.id)
+                    .map(|w| w.point)
+                    .unwrap_or(b.saved_point);
+                recent::save_place(fname, pt);
+            }
+        }
+    }
+
+    pub(crate) fn create_buffer(&mut self, name: String, fname: Option<String>) -> usize {
         let id = self.next_buf_id;
         self.next_buf_id += 1;
         let buf = Buffer::new(id, name, fname);
@@ -141,30 +172,45 @@ impl Editor {
         id
     }
 
-    fn find_buffer_id(&self, name: &str) -> Option<usize> {
-        self.buffers
+    pub(crate) fn find_buffer_id(&self, name: &str) -> Option<usize> {
+        if let Some(id) = self
+            .buffers
             .iter()
             .find(|b| b.fname.as_deref() == Some(name) || b.name == name)
             .map(|b| b.id)
+        {
+            return Some(id);
+        }
+        let target_canon = fs::canonicalize(name).ok()?;
+        self.buffers
+            .iter()
+            .find(|b| {
+                b.fname
+                    .as_deref()
+                    .and_then(|f| fs::canonicalize(f).ok())
+                    .as_ref()
+                    == Some(&target_canon)
+            })
+            .map(|b| b.id)
     }
 
-    fn buf(&self, id: usize) -> &Buffer {
+    pub(crate) fn buf(&self, id: usize) -> &Buffer {
         self.buffers.iter().find(|b| b.id == id).unwrap()
     }
 
-    fn buf_mut(&mut self, id: usize) -> &mut Buffer {
+    pub(crate) fn buf_mut(&mut self, id: usize) -> &mut Buffer {
         self.buffers.iter_mut().find(|b| b.id == id).unwrap()
     }
 
-    fn cur_buf_id(&self) -> usize {
+    pub(crate) fn cur_buf_id(&self) -> usize {
         self.windows[self.cur_win].buf_id
     }
 
-    fn set_msg(&mut self, s: impl Into<String>) {
+    pub(crate) fn set_msg(&mut self, s: impl Into<String>) {
         self.msg = Some(s.into());
     }
 
-    fn render(&mut self, prompt_cursor: Option<(&str, usize)>) {
+    pub(crate) fn render(&mut self, prompt_cursor: Option<(&str, usize)>) {
         let (rows, cols) = self.term.size();
         self.rows = rows;
         self.cols = cols;
@@ -178,21 +224,23 @@ impl Editor {
             let buf = &self.buffers[buf_idx];
             let is_cur = idx == self.cur_win;
             let ghost = if is_cur {
-                self.suggester.ghost.as_deref()
+                self.ai.ghost.as_deref()
             } else {
                 None
             };
-            render_window(&mut out, &mut self.windows[idx], buf, is_cur, cols, ghost);
+            render_window(
+                &mut out,
+                &mut self.windows[idx],
+                buf,
+                is_cur,
+                cols,
+                ghost,
+                self.term.light_bg,
+            );
         }
 
-        if let Some(sel) = self.buffer_list_sel {
-            let cur_id = self.cur_buf_id();
-            let entries: Vec<(bool, bool, String, usize)> = self
-                .buffers
-                .iter()
-                .map(|b| (b.id == cur_id, b.modified, b.display_name().to_string(), b.len()))
-                .collect();
-            render_buffer_list(&mut out, rows, cols, &entries, sel);
+        if let Some(ref ov) = self.overlay {
+            render_overlay(&mut out, rows, cols, ov);
         }
 
         if let Some((prompt_line, cursor_col)) = prompt_cursor {
@@ -212,7 +260,7 @@ impl Editor {
         self.term.write_str(&out);
     }
 
-    fn adjust_other_windows(&mut self, buf_id: usize, edit_pt: usize, delta: isize) {
+    pub(crate) fn adjust_other_windows(&mut self, buf_id: usize, edit_pt: usize, delta: isize) {
         if delta == 0 {
             return;
         }
@@ -242,11 +290,11 @@ impl Editor {
             key,
             Key::Char(_) | Key::Tab | Key::Meta('n') | Key::Meta('p')
         ) {
-            if key == Key::Esc && self.suggester.ghost.is_some() {
-                self.suggester.clear();
+            if key == Key::Esc && self.ai.ghost.is_some() {
+                self.ai.clear();
                 return;
             }
-            self.suggester.clear();
+            self.ai.clear();
         }
         if !matches!(key, Key::Ctrl(b'n' | b'p') | Key::Up | Key::Down) {
             self.goal_col = None;
@@ -291,13 +339,14 @@ impl Editor {
             Key::Meta('n') => {
                 let id = self.cur_buf_id();
                 let pt = self.windows[self.cur_win].point;
-                if let Some(m) = self.suggester.next_alternative(&self.buffers, id, pt) {
+                if let Some(m) = self.ai.next_alternative(&self.buffers, id, pt) {
                     self.set_msg(m);
                 }
             }
-            Key::Meta('p') => self.suggester.prev_alternative(),
+            Key::Meta('p') => self.ai.prev_alternative(),
             Key::Meta('v') | Key::PageUp => self.page_up(),
             Key::Meta('w') => self.copy_cut(false),
+            Key::Meta('x') => self.execute_extended_command(),
             Key::Meta(';') => self.toggle_comment(),
             Key::Meta('%') => self.query_replace(),
             Key::Meta('<') => self.top(),
@@ -305,6 +354,7 @@ impl Editor {
             Key::Enter => self.insert_newline(),
             Key::Tab => self.handle_tab(),
             Key::BackTab => self.handle_backtab(),
+            Key::Paste(text) => self.insert_pasted(&text),
             Key::Char(ch) => self.insert_char(ch),
             Key::ScrollUp(row, col) => self.scroll_at(row, col, -3),
             Key::ScrollDown(row, col) => self.scroll_at(row, col, 3),
@@ -323,11 +373,21 @@ impl Editor {
             return;
         };
         match k {
-            Key::Char('g') => self.goto_line(),
-            Key::Ctrl(b'c') | Key::Char('c') => self.doc_command(),
+            Key::Char('a') => self.ai_edit_region(),
+            Key::Char('g') | Key::Ctrl(b'g') => self.goto_line(),
+            Key::Ctrl(b'c') | Key::Char('c') => {
+                let id = self.cur_buf_id();
+                if Lang::from_filename(self.buf(id).display_name()) == Lang::Markdown {
+                    self.toggle_todo();
+                } else {
+                    self.doc_command();
+                }
+            }
+            Key::Ctrl(b't') => self.toggle_todo(),
+            Key::Char('t') => self.list_todos(),
             Key::Ctrl(b'v') => self.doc_view(),
             Key::Ctrl(b'l') => self.doc_show_log(),
-            Key::Ctrl(b'g') => self.set_msg("Quit"),
+            Key::Esc => self.set_msg("Quit"),
             _ => {
                 self.term.flush_input();
                 self.set_msg("Not bound");
@@ -347,8 +407,10 @@ impl Editor {
             Key::Char('o') => self.next_window(),
             Key::Char('b') => self.switch_buffer_cmd(),
             Key::Ctrl(b'b') => self.list_buffers(),
+            Key::Char('h') => self.mark_whole_buffer(),
             Key::Char('i') => self.insert_file_cmd(),
             Key::Char('k') => self.kill_buffer(),
+            Key::Ctrl(b'r') => self.recent_files(),
             Key::Ctrl(b'f') => self.find_file(),
             Key::Ctrl(b'v') => self.find_alternate_file(),
             Key::Ctrl(b's') => self.save_buffer(),
@@ -609,16 +671,44 @@ impl Editor {
             self.windows[self.cur_win].reframe = true;
         }
         self.adjust_other_windows(id, pt, delta);
-        self.suggester.on_edit(&self.buffers, id, new_pt);
+        self.ai.on_edit(&self.buffers, id, new_pt);
     }
 
     fn insert_newline(&mut self) {
         let id = self.cur_buf_id();
         let pt = self.windows[self.cur_win].point;
-        let cfg = TabConfig::from_filename(self.buf(id).display_name());
-        let to_insert = {
+        let name = self.buf(id).display_name().to_string();
+        let lang = Lang::from_filename(&name);
+        let cfg = TabConfig::from_filename(&name);
+
+        let (ls, smart) = {
             let b = self.buf(id);
             let ls = lnstart(b, pt);
+            let smart = if matches!(lang, Lang::Markdown | Lang::Plain) {
+                let le = match b.text[ls..].find('\n') {
+                    Some(rel) => ls + rel,
+                    None => b.len(),
+                };
+                todo::smart_enter(&b.text[ls..pt], &b.text[ls..le])
+            } else {
+                None
+            };
+            (ls, smart)
+        };
+
+        if let Some(EnterAction::ClearLine(len)) = smart {
+            let delta = self.buf_mut(id).replace_range(ls, ls + len, "", pt);
+            self.windows[self.cur_win].point = ls;
+            self.windows[self.cur_win].mark = None;
+            self.adjust_other_windows(id, ls, delta);
+            self.ai.on_edit(&self.buffers, id, ls);
+            return;
+        }
+
+        let to_insert = if let Some(EnterAction::Insert(s)) = smart {
+            s
+        } else {
+            let b = self.buf(id);
             let before = &b.text[ls..pt];
             let base_indent: String = before
                 .chars()
@@ -646,19 +736,19 @@ impl Editor {
             self.windows[self.cur_win].reframe = true;
         }
         self.adjust_other_windows(id, pt, delta);
-        self.suggester.on_edit(&self.buffers, id, new_pt);
+        self.ai.on_edit(&self.buffers, id, new_pt);
     }
 
     fn handle_tab(&mut self) {
         if let Some(mark) = self.windows[self.cur_win].mark {
             if mark != self.windows[self.cur_win].point {
-                self.suggester.clear();
+                self.ai.clear();
                 self.indent_region(true);
                 return;
             }
         }
-        if let Some(ghost) = self.suggester.ghost.take() {
-            self.suggester.clear();
+        if let Some(ghost) = self.ai.ghost.take() {
+            self.ai.clear();
             let id = self.cur_buf_id();
             let pt = self.windows[self.cur_win].point;
             let (new_pt, delta) = self.buf_mut(id).insert_str(pt, &ghost, true);
@@ -850,6 +940,118 @@ impl Editor {
         self.adjust_other_windows(id, block_start, delta);
     }
 
+    pub(crate) fn pick_from_list(
+        &mut self,
+        title: &str,
+        entries: Vec<String>,
+        initial: usize,
+    ) -> Option<usize> {
+        if entries.is_empty() {
+            return None;
+        }
+        let mut selected = initial.min(entries.len() - 1);
+        loop {
+            let rows = entries
+                .iter()
+                .map(|e| OverlayRow::plain(format!("  {}", e)))
+                .collect();
+            self.overlay = Some(Overlay {
+                header: format!(" {} ({}) — RET: select  q: quit ", title, entries.len()),
+                rows,
+                selected,
+            });
+            let prompt = "Select: C-n/C-p move, RET choose, q quit";
+            self.render(Some((prompt, prompt.len())));
+
+            let Some(k) = read_key(&self.term) else {
+                break;
+            };
+            match k {
+                Key::Ctrl(b'n') | Key::Down => {
+                    if selected + 1 < entries.len() {
+                        selected += 1;
+                    }
+                }
+                Key::Ctrl(b'p') | Key::Up => {
+                    selected = selected.saturating_sub(1);
+                }
+                Key::Enter => {
+                    self.overlay = None;
+                    return Some(selected);
+                }
+                Key::Char('q' | 'Q') | Key::Ctrl(b'g') | Key::Esc => {
+                    break;
+                }
+                Key::Resize => self.resize(),
+                _ => {}
+            }
+        }
+        self.overlay = None;
+        None
+    }
+
+    fn execute_extended_command(&mut self) {
+        const COMMANDS: &[&str] = &[
+            "ai-edit",
+            "ai-effort",
+            "ai-model",
+            "goto-line",
+            "list-buffers",
+            "list-todos",
+            "mark-whole-buffer",
+            "query-replace",
+            "recent-files",
+            "toggle-todo",
+            "version",
+        ];
+        let Some(cmd) = self.prompt_line("M-x ", "", None, |prefix| {
+            COMMANDS
+                .iter()
+                .filter(|c| c.starts_with(prefix))
+                .map(|c| (*c).to_string())
+                .collect()
+        }) else {
+            self.set_msg("Quit");
+            return;
+        };
+        match cmd.trim() {
+            "ai-edit" => self.ai_edit_region(),
+            "ai-model" => self.pick_ai_model(),
+            "ai-effort" => self.pick_ai_effort(),
+            "goto-line" => self.goto_line(),
+            "list-buffers" => self.list_buffers(),
+            "list-todos" => self.list_todos(),
+            "mark-whole-buffer" => self.mark_whole_buffer(),
+            "query-replace" => self.query_replace(),
+            "recent-files" => self.recent_files(),
+            "toggle-todo" => self.toggle_todo(),
+            "version" => self.show_version(),
+            other => self.set_msg(format!("Unknown command: {}", other)),
+        }
+    }
+
+    fn show_version(&mut self) {
+        let total_bytes: usize = self.buffers.iter().map(|b| b.len()).sum();
+        let theme = if self.term.light_bg { "light" } else { "dark" };
+        let rss = rss_bytes()
+            .map(|b| format!(" | {} RSS", format_bytes(b)))
+            .unwrap_or_default();
+        self.set_msg(format!(
+            "{} {}/{} | {} buf ({}) {} win{} | {}x{} {} | up {}",
+            update::version_string(),
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            self.buffers.len(),
+            format_bytes(total_bytes),
+            self.windows.len(),
+            rss,
+            self.cols,
+            self.rows,
+            theme,
+            format_uptime(self.started_at.elapsed().as_secs()),
+        ));
+    }
+
     fn backspace(&mut self) {
         let id = self.cur_buf_id();
         let pt = self.windows[self.cur_win].point;
@@ -877,7 +1079,22 @@ impl Editor {
 
     fn set_mark(&mut self) {
         let pt = self.windows[self.cur_win].point;
-        self.windows[self.cur_win].mark = Some(pt);
+        if self.windows[self.cur_win].mark == Some(pt) {
+            self.windows[self.cur_win].mark = None;
+            self.set_msg("Mark deactivated");
+        } else {
+            self.windows[self.cur_win].mark = Some(pt);
+            self.set_msg("Mark set");
+        }
+    }
+
+    fn mark_whole_buffer(&mut self) {
+        let id = self.cur_buf_id();
+        let end = self.buf(id).len();
+        let w = &mut self.windows[self.cur_win];
+        w.point = 0;
+        w.mark = Some(end);
+        w.reframe = true;
         self.set_msg("Mark set");
     }
 
@@ -890,6 +1107,7 @@ impl Editor {
         } else {
             self.scrap = text;
         }
+        clipboard::copy(&self.scrap);
     }
 
     fn kill_to_eol(&mut self) {
@@ -951,16 +1169,27 @@ impl Editor {
     }
 
     fn paste(&mut self) {
-        if self.scrap.is_empty() {
+        let text = clipboard::paste().unwrap_or_else(|| self.scrap.clone());
+        if text.is_empty() {
             self.set_msg("Scrap is empty. Nothing to paste.");
+            return;
+        }
+        self.insert_pasted(&text);
+    }
+
+    fn insert_pasted(&mut self, text: &str) {
+        if text.is_empty() {
             return;
         }
         let id = self.cur_buf_id();
         let pt = self.windows[self.cur_win].point;
-        let text = self.scrap.clone();
-        let (new_pt, delta) = self.buf_mut(id).insert_str(pt, &text, true);
-        self.windows[self.cur_win].point = new_pt;
-        self.windows[self.cur_win].mark = None;
+        let (new_pt, delta) = self.buf_mut(id).insert_str(pt, text, true);
+        let w = &mut self.windows[self.cur_win];
+        w.point = new_pt;
+        w.mark = None;
+        if new_pt >= w.epage {
+            w.reframe = true;
+        }
         self.adjust_other_windows(id, pt, delta);
     }
 
@@ -984,24 +1213,41 @@ impl Editor {
     // --- Search & Replace ---
 
     fn search(&mut self, forward: bool) {
+        #[derive(Clone)]
+        struct IsearchState {
+            query: String,
+            anchor: usize,
+            point: usize,
+            search_match: Option<(usize, usize)>,
+            dir_forward: bool,
+            status_prefix: &'static str,
+        }
+
         let orig_pt = self.windows[self.cur_win].point;
-        let mut anchor = orig_pt;
-        let mut dir_forward = forward;
-        let mut query = String::new();
-        let mut status_prefix = "";
-        let mut last_good_query = String::new();
-        let mut last_good_pt = orig_pt;
-        let mut last_good_match: Option<(usize, usize)> = None;
-        let mut last_good_anchor = orig_pt;
+        let mut state = IsearchState {
+            query: String::new(),
+            anchor: orig_pt,
+            point: orig_pt,
+            search_match: None,
+            dir_forward: forward,
+            status_prefix: "",
+        };
+        let mut history: Vec<IsearchState> = Vec::new();
+        let mut last_good = state.clone();
+        let mut last_good_hist_len = 0usize;
 
         loop {
-            let dir_label = if dir_forward {
+            let dir_label = if state.dir_forward {
                 "I-search: "
             } else {
                 "I-search backward: "
             };
-            let prompt = format!("{}{}{}", status_prefix, dir_label, query);
-            self.render(Some((&prompt, prompt.len())));
+            let prompt = format!("{}{}{}", state.status_prefix, dir_label, state.query);
+            let mut cursor_col = 0;
+            for ch in prompt.chars() {
+                cursor_col += char_width(ch, cursor_col, 8);
+            }
+            self.render(Some((&prompt, cursor_col)));
 
             let Some(k) = read_key(&self.term) else {
                 self.windows[self.cur_win].search_match = None;
@@ -1010,20 +1256,19 @@ impl Editor {
 
             match k {
                 Key::Esc | Key::Enter => {
-                    if !query.is_empty() {
-                        self.search_text = query;
+                    if !state.query.is_empty() {
+                        self.search_text = state.query;
                     }
                     self.windows[self.cur_win].search_match = None;
                     return;
                 }
                 Key::Ctrl(b'g') => {
-                    if status_prefix == "Failing " {
-                        query = last_good_query.clone();
-                        anchor = last_good_anchor;
+                    if state.status_prefix == "Failing " {
+                        state = last_good.clone();
+                        history.truncate(last_good_hist_len);
                         let w = &mut self.windows[self.cur_win];
-                        w.point = last_good_pt;
-                        w.search_match = last_good_match;
-                        status_prefix = "";
+                        w.point = state.point;
+                        w.search_match = state.search_match;
                     } else {
                         let w = &mut self.windows[self.cur_win];
                         w.point = orig_pt;
@@ -1037,80 +1282,144 @@ impl Editor {
                 }
                 Key::Ctrl(b's') | Key::Ctrl(b'r') => {
                     let next_fwd = k == Key::Ctrl(b's');
-                    let wrap = status_prefix == "Failing " && dir_forward == next_fwd;
-                    dir_forward = next_fwd;
-                    if query.is_empty() && !self.search_text.is_empty() {
-                        query = self.search_text.clone();
-                    }
-                    if query.is_empty() {
-                        status_prefix = "";
+                    if state.query.is_empty() && self.search_text.is_empty() {
+                        state.dir_forward = next_fwd;
+                        state.status_prefix = "";
                         continue;
                     }
+                    history.push(state.clone());
+                    let wrap = state.status_prefix == "Failing " && state.dir_forward == next_fwd;
+                    state.dir_forward = next_fwd;
+                    if state.query.is_empty() {
+                        state.query = self.search_text.clone();
+                    }
                     let id = self.cur_buf_id();
-                    let cur_match = self.windows[self.cur_win].search_match;
-                    let found = if dir_forward {
+                    let cur_match = state.search_match;
+                    let found = if state.dir_forward {
                         let start = if wrap {
                             0
                         } else if let Some((s, _)) = cur_match {
                             self.buf(id).next_char_boundary(s)
                         } else {
-                            self.windows[self.cur_win].point
+                            state.point
                         };
-                        self.buf(id).search_forward(start, &query)
+                        self.buf(id).search_forward(start, &state.query)
                     } else {
                         let limit = if wrap {
                             self.buf(id).len()
                         } else if let Some((_, e)) = cur_match {
                             self.buf(id).prev_char_boundary(e)
                         } else {
-                            self.windows[self.cur_win].point
+                            state.point
                         };
-                        self.buf(id).search_backward(limit, &query)
+                        self.buf(id).search_backward(limit, &state.query)
                     };
                     if let Some((s, e)) = found {
-                        let pt = if dir_forward { e } else { s };
-                        anchor = s;
-                        self.windows[self.cur_win].point = pt;
-                        self.windows[self.cur_win].search_match = Some((s, e));
-                        status_prefix = if wrap { "Wrapped " } else { "" };
-                        last_good_query = query.clone();
-                        last_good_pt = pt;
-                        last_good_match = Some((s, e));
-                        last_good_anchor = anchor;
+                        let pt = if state.dir_forward { e } else { s };
+                        state.anchor = s;
+                        state.point = pt;
+                        state.search_match = Some((s, e));
+                        state.status_prefix = if wrap { "Wrapped " } else { "" };
+                        last_good = state.clone();
+                        last_good_hist_len = history.len();
                     } else {
-                        self.windows[self.cur_win].search_match = None;
-                        status_prefix = "Failing ";
+                        state.search_match = None;
+                        state.status_prefix = "Failing ";
                     }
+                    let w = &mut self.windows[self.cur_win];
+                    w.point = state.point;
+                    w.search_match = state.search_match;
                 }
                 Key::Backspace => {
-                    query.pop();
-                    if query.is_empty() {
-                        self.windows[self.cur_win].point = orig_pt;
-                        self.windows[self.cur_win].search_match = None;
-                        anchor = orig_pt;
-                        status_prefix = "";
-                        last_good_query.clear();
-                        last_good_pt = orig_pt;
-                        last_good_match = None;
-                        last_good_anchor = orig_pt;
-                    } else {
-                        self.update_isearch(anchor, &query, dir_forward, &mut status_prefix);
-                        if status_prefix != "Failing " {
-                            last_good_query = query.clone();
-                            last_good_pt = self.windows[self.cur_win].point;
-                            last_good_match = self.windows[self.cur_win].search_match;
-                            last_good_anchor = anchor;
+                    if let Some(prev) = history.pop() {
+                        state = prev;
+                        let w = &mut self.windows[self.cur_win];
+                        w.point = state.point;
+                        w.search_match = state.search_match;
+                        if state.status_prefix != "Failing " {
+                            last_good = state.clone();
+                            last_good_hist_len = history.len();
+                        }
+                    }
+                }
+                Key::Ctrl(b'w') => {
+                    let id = self.cur_buf_id();
+                    let yank_start = state.search_match.map(|(_, e)| e).unwrap_or(state.point);
+                    let word = isearch_yank_word(self.buf(id), yank_start);
+                    if !word.is_empty() {
+                        history.push(state.clone());
+                        if !state.query.chars().any(|c| c.is_uppercase()) {
+                            state.query.push_str(&word.to_lowercase());
+                        } else {
+                            state.query.push_str(&word);
+                        }
+                        self.update_isearch(
+                            state.anchor,
+                            &state.query,
+                            state.dir_forward,
+                            &mut state.status_prefix,
+                        );
+                        state.point = self.windows[self.cur_win].point;
+                        state.search_match = self.windows[self.cur_win].search_match;
+                        if state.status_prefix != "Failing " {
+                            last_good = state.clone();
+                            last_good_hist_len = history.len();
+                        }
+                    }
+                }
+                Key::Ctrl(b'y') => {
+                    let clip = clipboard::paste().unwrap_or_else(|| self.scrap.clone());
+                    let first_line = clip.split('\n').next().unwrap_or("");
+                    if !first_line.is_empty() {
+                        history.push(state.clone());
+                        state.query.push_str(first_line);
+                        self.update_isearch(
+                            state.anchor,
+                            &state.query,
+                            state.dir_forward,
+                            &mut state.status_prefix,
+                        );
+                        state.point = self.windows[self.cur_win].point;
+                        state.search_match = self.windows[self.cur_win].search_match;
+                        if state.status_prefix != "Failing " {
+                            last_good = state.clone();
+                            last_good_hist_len = history.len();
+                        }
+                    }
+                }
+                Key::Paste(text) => {
+                    let first_line = text.split('\n').next().unwrap_or("");
+                    if !first_line.is_empty() {
+                        history.push(state.clone());
+                        state.query.push_str(first_line);
+                        self.update_isearch(
+                            state.anchor,
+                            &state.query,
+                            state.dir_forward,
+                            &mut state.status_prefix,
+                        );
+                        state.point = self.windows[self.cur_win].point;
+                        state.search_match = self.windows[self.cur_win].search_match;
+                        if state.status_prefix != "Failing " {
+                            last_good = state.clone();
+                            last_good_hist_len = history.len();
                         }
                     }
                 }
                 Key::Char(ch) => {
-                    query.push(ch);
-                    self.update_isearch(anchor, &query, dir_forward, &mut status_prefix);
-                    if status_prefix != "Failing " {
-                        last_good_query = query.clone();
-                        last_good_pt = self.windows[self.cur_win].point;
-                        last_good_match = self.windows[self.cur_win].search_match;
-                        last_good_anchor = anchor;
+                    history.push(state.clone());
+                    state.query.push(ch);
+                    self.update_isearch(
+                        state.anchor,
+                        &state.query,
+                        state.dir_forward,
+                        &mut state.status_prefix,
+                    );
+                    state.point = self.windows[self.cur_win].point;
+                    state.search_match = self.windows[self.cur_win].search_match;
+                    if state.status_prefix != "Failing " {
+                        last_good = state.clone();
+                        last_good_hist_len = history.len();
                     }
                 }
                 Key::Resize => self.resize(),
@@ -1118,8 +1427,8 @@ impl Editor {
                 other => {
                     // Emacs behavior: any movement/editing key exits I-search at the
                     // current match and immediately executes that key.
-                    if !query.is_empty() {
-                        self.search_text = query;
+                    if !state.query.is_empty() {
+                        self.search_text = state.query;
                     }
                     self.windows[self.cur_win].search_match = None;
                     self.handle_key(other);
@@ -1156,7 +1465,7 @@ impl Editor {
         let mut pos = start_pos;
         let mut replaced = 0usize;
         let mut replace_all = false;
-        let qprompt = format!("Replace {} with {}? (y/n/!/q) ", from, to);
+        let qprompt = format!("Replace {} with {}? (y/n/!/./q) ", from, to);
 
         while let Some((m, end)) = self.buf(id).search_forward(pos, &from) {
             if end_limit.is_some_and(|lim| end > lim) {
@@ -1165,12 +1474,21 @@ impl Editor {
             self.windows[self.cur_win].point = m;
             self.windows[self.cur_win].search_match = Some((m, end));
 
+            let mut stop_after = false;
             let do_replace = if replace_all {
                 true
             } else {
-                self.render(Some((&qprompt, qprompt.len())));
+                let mut cursor_col = 0;
+                for ch in qprompt.chars() {
+                    cursor_col += char_width(ch, cursor_col, 8);
+                }
+                self.render(Some((&qprompt, cursor_col)));
                 match read_key(&self.term) {
                     Some(Key::Char('y' | 'Y' | ' ')) => true,
+                    Some(Key::Char('.')) => {
+                        stop_after = true;
+                        true
+                    }
                     Some(Key::Char('n' | 'N') | Key::Backspace) => false,
                     Some(Key::Char('!')) => {
                         replace_all = true;
@@ -1192,6 +1510,9 @@ impl Editor {
                 pos = m + to.len();
                 self.windows[self.cur_win].point = pos;
                 replaced += 1;
+                if stop_after {
+                    break;
+                }
             } else {
                 pos = end;
             }
@@ -1241,7 +1562,7 @@ impl Editor {
 
     // --- Buffers & Files ---
 
-    fn switch_window_buffer(&mut self, new_buf_id: usize) {
+    pub(crate) fn switch_window_buffer(&mut self, new_buf_id: usize) {
         let old_id = self.windows[self.cur_win].buf_id;
         if old_id != new_buf_id {
             self.last_buf_id = Some(old_id);
@@ -1254,6 +1575,9 @@ impl Editor {
             ob.saved_point = old_pt;
             ob.saved_page = old_page;
             ob.saved_mark = old_mark;
+            if let Some(ref f) = ob.fname {
+                recent::save_place(f, old_pt);
+            }
         }
         let (pt, page, mark) = {
             let nb = self.buf(new_buf_id);
@@ -1264,23 +1588,35 @@ impl Editor {
         w.point = pt;
         w.page = page;
         w.mark = mark;
-        w.reframe = false;
+        w.reframe = page == 0 && pt > 0;
+    }
+
+    pub(crate) fn open_file(&mut self, path: &str) {
+        if let Some(id) = self.find_buffer_id(path) {
+            recent::record(path);
+            self.switch_window_buffer(id);
+            return;
+        }
+        let id = self.create_buffer(path.to_string(), Some(path.to_string()));
+        match self.buf_mut(id).load_file(path) {
+            Ok(n) => {
+                recent::record(path);
+                if let Some(pt) = recent::load_place(path) {
+                    let clamped = self.buf(id).clamp_boundary(pt);
+                    self.buf_mut(id).saved_point = clamped;
+                }
+                self.set_msg(format!("File \"{}\" {} bytes read.", path, n));
+            }
+            Err(_) => self.set_msg(format!("New file {}", path)),
+        }
+        self.switch_window_buffer(id);
     }
 
     fn find_file(&mut self) {
         let Some(path) = self.prompt_filename("Find file: ") else {
             return;
         };
-        if let Some(id) = self.find_buffer_id(&path) {
-            self.switch_window_buffer(id);
-            return;
-        }
-        let id = self.create_buffer(path.clone(), Some(path.clone()));
-        match self.buf_mut(id).load_file(&path) {
-            Ok(n) => self.set_msg(format!("File \"{}\" {} bytes read.", path, n)),
-            Err(_) => self.set_msg(format!("New file {}", path)),
-        }
-        self.switch_window_buffer(id);
+        self.open_file(&path);
     }
 
     fn find_alternate_file(&mut self) {
@@ -1314,6 +1650,7 @@ impl Editor {
             b.fname = Some(path.clone());
         }
         if self.reload_buffer(id, &path) {
+            recent::record(&path);
             let n = self.buf(id).len();
             self.set_msg(format!("File \"{}\" {} bytes read.", path, n));
         } else {
@@ -1389,7 +1726,7 @@ impl Editor {
         changed
     }
 
-    fn save_buffer_with_conflict_check(&mut self, id: usize, path: &str) -> bool {
+    pub(crate) fn save_buffer_with_conflict_check(&mut self, id: usize, path: &str) -> bool {
         if self.buf(id).changed_on_disk() {
             let prompt = "File changed on disk: (o)verwrite, (r)eload, (c)ancel? ";
             self.render(Some((prompt, prompt.len())));
@@ -1411,12 +1748,10 @@ impl Editor {
         }
         match self.buf_mut(id).save_file(path) {
             Ok(n) => {
-                if DocKind::from_filename(path) == Some(DocKind::Typst) {
-                    let root = resolve_root(path, &self.buf(id).text, DocKind::Typst);
-                    if let Some(wmsg) = self.doc.maybe_auto_watch(root) {
-                        self.set_msg(wmsg);
-                        return true;
-                    }
+                recent::record(path);
+                if let Some(wmsg) = self.on_doc_saved(id, path) {
+                    self.set_msg(wmsg);
+                    return true;
                 }
                 self.set_msg(format!("File \"{}\" {} bytes saved.", path, n));
                 true
@@ -1466,6 +1801,7 @@ impl Editor {
         }
         match self.buf_mut(id).save_file(&path) {
             Ok(n) => {
+                recent::record(&path);
                 let b = self.buf_mut(id);
                 b.name = path.clone();
                 b.fname = Some(path.clone());
@@ -1527,7 +1863,29 @@ impl Editor {
                 break;
             }
             selected = selected.min(self.buffers.len() - 1);
-            self.buffer_list_sel = Some(selected);
+            let cur_id = self.cur_buf_id();
+            let rows = self
+                .buffers
+                .iter()
+                .map(|b| OverlayRow {
+                    left: format!(
+                        " {}{}  {}",
+                        if b.id == cur_id { '.' } else { ' ' },
+                        if b.modified { '*' } else { ' ' },
+                        b.display_name()
+                    ),
+                    right: format!("{} B ", b.len()),
+                    dim: false,
+                })
+                .collect();
+            self.overlay = Some(Overlay {
+                header: format!(
+                    " *Buffer List* ({}) — RET: switch  k: kill  q: quit ",
+                    self.buffers.len()
+                ),
+                rows,
+                selected,
+            });
             let prompt = "Buffer list: C-n/C-p move, RET switch, k kill, q quit";
             self.render(Some((prompt, prompt.len())));
 
@@ -1545,7 +1903,7 @@ impl Editor {
                 }
                 Key::Enter => {
                     let target_id = self.buffers[selected].id;
-                    self.buffer_list_sel = None;
+                    self.overlay = None;
                     self.switch_window_buffer(target_id);
                     return;
                 }
@@ -1560,7 +1918,7 @@ impl Editor {
                 _ => {}
             }
         }
-        self.buffer_list_sel = None;
+        self.overlay = None;
     }
 
     fn kill_buffer(&mut self) {
@@ -1574,6 +1932,15 @@ impl Editor {
         }
         if self.buf(kill_id).modified && !self.prompt_yesno("Discard changes (y/n) ?") {
             return;
+        }
+        if let Some(ref fname) = self.buf(kill_id).fname {
+            let pt = self
+                .windows
+                .iter()
+                .find(|w| w.buf_id == kill_id)
+                .map(|w| w.point)
+                .unwrap_or_else(|| self.buf(kill_id).saved_point);
+            recent::save_place(fname, pt);
         }
         if self.buffers.len() == 1 {
             self.create_buffer("*scratch*".to_string(), None);
@@ -1609,7 +1976,7 @@ impl Editor {
 
     // --- Windows ---
 
-    fn split_window_below(&mut self) {
+    pub(crate) fn split_window_below(&mut self) {
         let cur = &self.windows[self.cur_win];
         if cur.rows < 3 {
             self.set_msg(format!("Cannot split a {} line window", cur.rows));
@@ -1728,201 +2095,11 @@ impl Editor {
         self.collapse_to_current_window();
     }
 
-    fn resize(&mut self) {
+    pub(crate) fn resize(&mut self) {
         let (rows, cols) = self.term.size();
         self.rows = rows;
         self.cols = cols;
         self.collapse_to_current_window();
-    }
-
-    // --- Document Build & View (LaTeX / Typst) ---
-
-    fn poll_doc(&mut self) -> bool {
-        let (msg, log_updated) = self.doc.poll();
-        let mut changed = false;
-        if log_updated {
-            self.sync_doc_log_buffer();
-            changed = true;
-        }
-        if let Some(m) = msg {
-            self.set_msg(m);
-            changed = true;
-        }
-        changed
-    }
-
-    fn current_doc(&self) -> Option<(DocKind, PathBuf)> {
-        let id = self.cur_buf_id();
-        let b = self.buf(id);
-        let fname = b.fname.as_deref()?;
-        let kind = DocKind::from_filename(fname)?;
-        let root = resolve_root(fname, &b.text, kind);
-        Some((kind, root))
-    }
-
-    fn save_if_modified(&mut self, id: usize) -> bool {
-        if !self.buf(id).modified {
-            return true;
-        }
-        let Some(path) = self.buf(id).fname.clone() else {
-            self.set_msg("Save buffer first (C-x C-s)");
-            return false;
-        };
-        self.save_buffer_with_conflict_check(id, &path)
-    }
-
-    fn doc_command(&mut self) {
-        let Some((kind, root)) = self.current_doc() else {
-            self.set_msg("Not a LaTeX (.tex) or Typst (.typ) file");
-            return;
-        };
-        let id = self.cur_buf_id();
-        let modified = self.buf(id).modified;
-        let default = self.doc.default_command(kind, &root, modified);
-        let choices = self.doc.command_choices(kind, &root);
-
-        let Some(cmd) = self.prompt_doc_command(default, &choices) else {
-            self.set_msg("Quit");
-            return;
-        };
-
-        match cmd.to_ascii_lowercase().as_str() {
-            "view" => match open_pdf(&root) {
-                Ok(m) | Err(m) => self.set_msg(m),
-            },
-            "clean" => {
-                let m = clean_latex_aux(&root);
-                self.set_msg(m);
-            }
-            "watch" => {
-                if kind != DocKind::Typst {
-                    self.set_msg("Watch mode is for Typst (.typ) files");
-                    return;
-                }
-                if !self.save_if_modified(id) {
-                    return;
-                }
-                match self.doc.start_typst_watch(root) {
-                    Ok(m) | Err(m) => self.set_msg(m),
-                }
-            }
-            "stop" => {
-                if self.doc.stop_watch_manual() {
-                    self.set_msg("Stopped typst watch");
-                } else {
-                    self.set_msg("No watch process running");
-                }
-            }
-            _ => {
-                if !self.save_if_modified(id) {
-                    return;
-                }
-                match self.doc.start_build(kind, root, &cmd) {
-                    Ok(m) | Err(m) => self.set_msg(m),
-                }
-            }
-        }
-    }
-
-    fn doc_view(&mut self) {
-        let Some((_, root)) = self.current_doc() else {
-            self.set_msg("Not a LaTeX (.tex) or Typst (.typ) file");
-            return;
-        };
-        match open_pdf(&root) {
-            Ok(m) | Err(m) => self.set_msg(m),
-        }
-    }
-
-    fn doc_show_log(&mut self) {
-        let Some(kind) = self.doc.last_kind.or_else(|| self.current_doc().map(|(k, _)| k)) else {
-            self.set_msg("No build output yet");
-            return;
-        };
-        if self.doc.last_output.is_empty() {
-            self.set_msg("No build output yet");
-            return;
-        }
-
-        let buf_name = kind.log_buffer_name();
-        let log_id = if let Some(id) = self.find_buffer_id(buf_name) {
-            id
-        } else {
-            self.create_buffer(buf_name.to_string(), None)
-        };
-        let output_text = self.doc.last_output.clone();
-        {
-            let b = self.buf_mut(log_id);
-            b.text = output_text;
-            b.modified = false;
-            b.saved_point = b.text.len();
-            b.saved_page = 0;
-            b.saved_mark = None;
-        }
-
-        if let Some(win_idx) = self.windows.iter().position(|w| w.buf_id == log_id) {
-            self.cur_win = win_idx;
-            let len = self.buf(log_id).len();
-            self.windows[win_idx].point = len;
-            self.windows[win_idx].reframe = true;
-            return;
-        }
-
-        if self.windows.len() == 1 && self.windows[0].rows >= 6 {
-            self.split_window_below();
-            self.cur_win = 1;
-            self.switch_window_buffer(log_id);
-        } else {
-            let target_win = if self.windows.len() > 1 {
-                (self.cur_win + 1) % self.windows.len()
-            } else {
-                self.cur_win
-            };
-            self.cur_win = target_win;
-            self.switch_window_buffer(log_id);
-        }
-        let len = self.buf(log_id).len();
-        self.windows[self.cur_win].point = len;
-        self.windows[self.cur_win].reframe = true;
-    }
-
-    fn sync_doc_log_buffer(&mut self) {
-        let Some(kind) = self.doc.last_kind else {
-            return;
-        };
-        let buf_name = kind.log_buffer_name();
-        let Some(log_id) = self.find_buffer_id(buf_name) else {
-            return;
-        };
-        let new_text = self.doc.last_output.clone();
-        let new_len = new_text.len();
-        {
-            let b = self.buf_mut(log_id);
-            b.text = new_text;
-            b.modified = false;
-            b.saved_point = b.saved_point.min(new_len);
-            b.saved_page = b.saved_page.min(new_len);
-        }
-        for w in &mut self.windows {
-            if w.buf_id == log_id {
-                w.point = new_len;
-                w.page = w.page.min(new_len);
-                w.mark = None;
-                w.reframe = true;
-            }
-        }
-    }
-
-    fn prompt_doc_command(&mut self, default: &str, choices: &[&str]) -> Option<String> {
-        let prompt = format!("Command (default {}): ", default);
-        self.prompt_line(&prompt, "", Some(default), |prefix| {
-            let low = prefix.to_ascii_lowercase();
-            choices
-                .iter()
-                .filter(|c| c.to_ascii_lowercase().starts_with(&low))
-                .map(|c| (*c).to_string())
-                .collect()
-        })
     }
 
     // --- Prompts & Completion ---
@@ -1934,7 +2111,7 @@ impl Editor {
         matches!(read_key(&self.term), Some(Key::Char('y' | 'Y')))
     }
 
-    fn prompt_line<F>(
+    pub(crate) fn prompt_line<F>(
         &mut self,
         prompt: &str,
         initial: &str,
@@ -2014,7 +2191,16 @@ impl Editor {
                     }
                 }
                 Key::Ctrl(b'y') => {
-                    let first_line = self.scrap.split('\n').next().unwrap_or("");
+                    let clip = clipboard::paste().unwrap_or_else(|| self.scrap.clone());
+                    let first_line = clip.split('\n').next().unwrap_or("");
+                    if !first_line.is_empty() {
+                        buf.insert_str(cursor, first_line);
+                        cursor += first_line.len();
+                        edited = true;
+                    }
+                }
+                Key::Paste(text) => {
+                    let first_line = text.split('\n').next().unwrap_or("");
                     if !first_line.is_empty() {
                         buf.insert_str(cursor, first_line);
                         cursor += first_line.len();
@@ -2053,12 +2239,13 @@ impl Editor {
         }
     }
 
-    fn prompt_input(&mut self, prompt: &str, initial: &str) -> Option<String> {
+    pub(crate) fn prompt_input(&mut self, prompt: &str, initial: &str) -> Option<String> {
         self.prompt_line(prompt, initial, None, |_| Vec::new())
     }
 
     fn prompt_filename(&mut self, prompt: &str) -> Option<String> {
-        self.prompt_filename_with_initial(prompt, "")
+        let initial = dir_prefix(self.buf(self.cur_buf_id()).fname.as_deref());
+        self.prompt_filename_with_initial(prompt, &initial)
     }
 
     fn prompt_filename_with_initial(&mut self, prompt: &str, initial: &str) -> Option<String> {
@@ -2066,6 +2253,54 @@ impl Editor {
             complete_path(&expand_tilde(prefix))
         })
         .map(|s| expand_tilde(&s))
+    }
+}
+
+fn rss_bytes() -> Option<usize> {
+    let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
+    if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) } != 0 || ru.ru_maxrss <= 0 {
+        return None;
+    }
+    let raw = ru.ru_maxrss as usize;
+    // macOS reports ru_maxrss in bytes; Linux reports kilobytes.
+    Some(if cfg!(target_os = "macos") {
+        raw
+    } else {
+        raw * 1024
+    })
+}
+
+fn format_bytes(n: usize) -> String {
+    if n >= 1024 * 1024 {
+        format!("{:.1}MB", n as f64 / (1024.0 * 1024.0))
+    } else if n >= 1024 {
+        format!("{:.1}KB", n as f64 / 1024.0)
+    } else {
+        format!("{}B", n)
+    }
+}
+
+fn format_uptime(secs: u64) -> String {
+    if secs >= 3600 {
+        format!("{}h{:02}m", secs / 3600, (secs % 3600) / 60)
+    } else if secs >= 60 {
+        format!("{}m{:02}s", secs / 60, secs % 60)
+    } else {
+        format!("{}s", secs)
+    }
+}
+
+fn dir_prefix(fname: Option<&str>) -> String {
+    let Some(parent) = fname.and_then(|f| Path::new(f).parent()) else {
+        return String::new();
+    };
+    let s = parent.to_string_lossy();
+    if s.is_empty() || s == "." {
+        String::new()
+    } else if s.ends_with('/') {
+        s.into_owned()
+    } else {
+        format!("{}/", s)
     }
 }
 
@@ -2233,6 +2468,16 @@ fn word_right_pos(buf: &Buffer, pt: usize) -> usize {
     pt
 }
 
+fn isearch_yank_word(buf: &Buffer, pt: usize) -> String {
+    let pt = pt.min(buf.len());
+    let line_end = buf.text[pt..]
+        .find('\n')
+        .map(|rel| pt + rel)
+        .unwrap_or(buf.len());
+    let end = word_right_pos(buf, pt).min(line_end);
+    buf.text[pt..end].to_string()
+}
+
 fn str_prev_char(s: &str, mut idx: usize) -> usize {
     idx = idx.min(s.len());
     if idx == 0 {
@@ -2259,6 +2504,8 @@ fn str_next_char(s: &str, mut idx: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     #[test]
@@ -2343,5 +2590,30 @@ mod tests {
             ""
         );
         assert_eq!(longest_common_prefix(&["only".into()]), "only");
+    }
+
+    #[test]
+    fn dir_prefix_extracts_parent_directory() {
+        assert_eq!(dir_prefix(None), "");
+        assert_eq!(dir_prefix(Some("")), "");
+        assert_eq!(dir_prefix(Some("editor.rs")), "");
+        assert_eq!(dir_prefix(Some("./editor.rs")), "");
+        assert_eq!(dir_prefix(Some("src/editor.rs")), "src/");
+        assert_eq!(dir_prefix(Some("a/b/c.txt")), "a/b/");
+        assert_eq!(dir_prefix(Some("../editor.rs")), "../");
+        assert_eq!(dir_prefix(Some("/editor.rs")), "/");
+        assert_eq!(dir_prefix(Some("/home/user/editor.rs")), "/home/user/");
+    }
+
+    #[test]
+    fn isearch_yank_word_stays_on_current_line() {
+        let mut buf = Buffer::new(1, "t".into(), None);
+        buf.text = "foo_bar baz\nnext_line".to_string();
+
+        assert_eq!(isearch_yank_word(&buf, 0), "foo");
+        assert_eq!(isearch_yank_word(&buf, 3), "_bar");
+        assert_eq!(isearch_yank_word(&buf, 7), " baz");
+        // At end of line, does not cross newline into next_line
+        assert_eq!(isearch_yank_word(&buf, 11), "");
     }
 }

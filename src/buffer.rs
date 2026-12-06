@@ -102,6 +102,9 @@ impl Buffer {
     }
 
     pub fn save_file(&mut self, path: &str) -> io::Result<usize> {
+        if !self.text.is_empty() && !self.text.ends_with('\n') {
+            self.text.push('\n');
+        }
         fs::write(path, self.text.as_bytes())?;
         self.modified = false;
         self.disk_mtime = file_mtime(path);
@@ -476,5 +479,28 @@ mod tests {
         assert_eq!(buf.text, "ab");
         buf.undo(2).unwrap();
         assert_eq!(buf.text, "abc");
+    }
+
+    #[test]
+    fn save_file_ensures_final_newline() {
+        let dir = std::env::temp_dir().join(format!("vmacs_nl_test_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("sample.txt");
+        let path_str = path.to_string_lossy().into_owned();
+
+        let mut buf = Buffer::new(1, path_str.clone(), Some(path_str.clone()));
+        buf.text = "hello".to_string();
+        buf.save_file(&path_str).unwrap();
+        assert_eq!(buf.text, "hello\n");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "hello\n");
+
+        // Empty buffer remains empty
+        buf.text.clear();
+        buf.save_file(&path_str).unwrap();
+        assert_eq!(buf.text, "");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "");
+
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_dir(&dir);
     }
 }

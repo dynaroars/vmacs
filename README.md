@@ -39,7 +39,8 @@ cargo build --release
 * **Line:Col modeline:** Live `L{line}:{col}` position indicator in every window's modeline
 * **Copilot-style ghost-text autosuggest:** Optional non-blocking cloud AI completion in dim gray (`Tab` to accept, `ESC` to dismiss, `M-n`/`M-p` to cycle) when `GEMINI_API_KEY` or `OPENAI_API_KEY` is set (override model via `VMACS_AI_MODEL`)
 * **Live incremental search (`C-s`, `C-r`):** Searches as you type with highlighted matches, wrap-around, and `C-s C-s` recall
-* **Visual region selection:** Live reverse-video highlight after `C-SPC` (`C-g` to cancel), with `C-w` cut, `M-w` copy, `C-y` yank, `Tab` / `Shift+Tab` block indent/unindent, and `M-;` language-aware comment/uncomment
+* **Visual region selection:** Live reverse-video highlight after `C-SPC` (`C-g` to cancel, `C-x h` select all), with `C-w` cut, `M-w` copy, `C-y` yank (synced with Wayland `wl-copy`/`wl-paste` and macOS `pbcopy`/`pbpaste`), bracketed paste mode, `Tab` / `Shift+Tab` block indent/unindent, and `M-;` language-aware comment/uncomment
+* **Recent files & cursor memory:** Persistent recent-files picker (`C-x C-r`) and remembered last cursor position per file
 * **Language-aware tabs:** Soft tabs (4 spaces by default; 2 spaces in Markdown/YAML/JSON/JS/TS/CSS/HTML/Ruby; literal `\t` in `Makefile`/Go)
 * **File-type-aware syntax highlighting:** Markdown, LaTeX, Typst, Rust, C/C++/JS/TS/Go/Java/Zig, Python/Shell/TOML/YAML, and clean plain text
 * **LaTeX & Typst build/watch/preview (`C-c C-c`):** AUCTeX-style smart compile & PDF view (`latexmk`/`pdflatex`/`bibtex`/`clean` for `.tex` with `% !TEX root` & `TeX-master` support; `typst watch` auto-starts on first save of `.typ` files and stops on exit), non-blocking builds with `*TeX output*` / `*Typst output*` log buffer (`C-c C-l`), and detached PDF preview (`C-c C-v`; override viewer via `VMACS_PDF_VIEWER` or LaTeX engine via `VMACS_LATEX_CMD`)
@@ -70,6 +71,7 @@ cargo build --release
     C-h / Bksp    Delete character backward
     C-k           Kill to end of line
     C-SPC         Set mark (starts live region highlight)
+    C-x h         Select whole buffer (`mark-whole-buffer`)
     C-g           Quit / cancel active region or prompt
     C-w           Kill (cut) region
     M-w           Copy region
@@ -81,6 +83,8 @@ cargo build --release
     M-n           Next / alternative ghost suggestion
     M-p           Previous ghost suggestion
     ESC           Dismiss ghost suggestion
+    C-c a         AI edit highlighted region / current line / insert at cursor (`C-_` to undo)
+    M-x           Extended command prompt (Tab completion: `ai-edit`, `ai-model`, `ai-effort`, ...)
     C-l           Recenter screen (center → top → bottom)
 
 ### Search
@@ -94,6 +98,7 @@ cargo build --release
 ### Files, Buffers & Windows
 
     C-x C-f       Find file (Tab completion, ~ expansion)
+    C-x C-r       Recent files (interactive: C-n/C-p move, Enter open, d remove, q quit)
     C-x C-v       Find alternate file / reload current file from disk (`Enter` reloads current)
     C-x C-s       Save current buffer
     C-x C-w       Write buffer to a new filename
@@ -108,6 +113,13 @@ cargo build --release
     C-x 1         Delete other windows
     C-x C-c       Exit (prompts if modified buffers exist)
 
+### Markdown TODOs (`.md`)
+
+    C-c C-t       Toggle/cycle TODO state (`- [ ]` ↔ `- [x]`, `# foo` → `# TODO foo` → `# DONE foo` → `# foo`)
+    C-c C-c       Toggle TODO state in `.md` buffers
+    C-c t         Interactive buffer TODO list (`C-n`/`C-p` move, `Enter` jump, `t`/`Space` toggle, `q` quit)
+    Enter         Auto-continue `- [ ] ` on task lines (clears empty checkbox line)
+
 ### LaTeX & Typst (`.tex`, `.typ`)
 
     C-c C-c       Smart build/view prompt (auto-switches default to View after clean build; Tab completes commands)
@@ -117,7 +129,7 @@ cargo build --release
 ## Architecture & Releasing
 
 * **Core (`src/`):** `main.rs`, `term.rs`, `key.rs`, `buffer.rs`, `display.rs`, `editor.rs`
-* **Extensions (`src/extensions/`):** `doc.rs` (LaTeX/Typst), `hilite.rs` (syntax highlighting & tab config), `suggest.rs` (AI ghost-text), `update.rs` (self-updater)
+* **Extensions (`src/extensions/`):** `ai.rs` (AI ghost-text, region edit, model/effort picker), `clipboard.rs` (Wayland/macOS clipboard), `doc.rs` (LaTeX/Typst), `hilite.rs` (syntax highlighting & tab config), `recent.rs` (recent files & cursor places), `todo.rs` (Markdown TODOs), `update.rs` (self-updater)
 * **Publishing a release:** CI does not run on regular pushes; run `./publish.sh [patch|minor|major|X.Y.Z]` to run tests, bump `Cargo.toml`, commit & tag `vX.Y.Z`, install locally, and push the tag so GitHub Actions builds Linux + macOS binaries for both `vX.Y.Z` and `latest`.
 
 ## License & Attribution

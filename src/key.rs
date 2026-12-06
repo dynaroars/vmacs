@@ -1,10 +1,11 @@
 use crate::term::{ReadByte, Terminal};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Key {
     Char(char),
     Ctrl(u8),
     Meta(char),
+    Paste(String),
     Esc,
     Enter,
     Tab,
@@ -90,10 +91,29 @@ fn parse_csi(term: &Terminal) -> Key {
         b"5~" => Key::PageUp,
         b"6~" => Key::PageDown,
         b"Z" | b"9;2u" => Key::BackTab,
+        // Bracketed paste start: ESC[200~ ... ESC[201~
+        b"200~" => Key::Paste(read_bracketed_paste(term)),
         // CSI u / kitty encodings for Ctrl+Shift+- (Ctrl+_)
         b"95;5u" | b"95;6u" | b"45;6u" => Key::Ctrl(b'_'),
         _ => Key::Unknown,
     }
+}
+
+fn read_bracketed_paste(term: &Terminal) -> String {
+    const END_SEQ: &[u8] = b"\x1b[201~";
+    let mut raw = Vec::new();
+    while let ReadByte::Byte(b) = term.read_byte(200) {
+        raw.push(b);
+        if raw.ends_with(END_SEQ) {
+            raw.truncate(raw.len() - END_SEQ.len());
+            break;
+        }
+    }
+    normalize_paste(&String::from_utf8_lossy(&raw))
+}
+
+fn normalize_paste(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 fn parse_ss3(term: &Terminal) -> Key {

@@ -111,6 +111,8 @@ pub enum Token {
     Comment,
     Heading,
     Code,
+    Todo,
+    Done,
 }
 
 impl Token {
@@ -121,7 +123,9 @@ impl Token {
             Token::String | Token::Code => "\x1b[0;32m",
             Token::Number => "\x1b[0;33m",
             Token::Comment => "\x1b[0;90m",
-            Token::Heading => "\x1b[1;36m",
+            Token::Heading => "\x1b[0;1;36m",
+            Token::Todo => "\x1b[0;1;31m",
+            Token::Done => "\x1b[0;1;32m",
         }
     }
 }
@@ -233,6 +237,19 @@ fn highlight_markdown_line(line: &str, out: &mut [Token], in_fence: &mut bool) {
             && trimmed.as_bytes().get(hashes).is_none_or(|&b| b == b' ')
         {
             out.fill(Token::Heading);
+            let indent = line.len() - trimmed.len();
+            let body_start = indent + hashes + usize::from(trimmed.len() > hashes);
+            if body_start < line.len() {
+                let body = &line[body_start..];
+                if body == "TODO" || body.starts_with("TODO ") {
+                    out[body_start..body_start + 4].fill(Token::Todo);
+                } else if body == "DONE" || body.starts_with("DONE ") {
+                    out[body_start..body_start + 4].fill(Token::Done);
+                    if body_start + 4 < out.len() {
+                        out[body_start + 4..].fill(Token::Comment);
+                    }
+                }
+            }
             return;
         }
     }
@@ -245,6 +262,24 @@ fn highlight_markdown_line(line: &str, out: &mut [Token], in_fence: &mut bool) {
     let indent = bytes.len() - trimmed.len();
     if trimmed.starts_with("* ") || trimmed.starts_with("- ") || trimmed.starts_with("+ ") {
         out[indent] = Token::Keyword;
+        let rest = &bytes[indent + 2..];
+        if rest.len() >= 3
+            && rest[0] == b'['
+            && rest[2] == b']'
+            && rest.get(3).is_none_or(|&b| b == b' ' || b == b'\t')
+        {
+            match rest[1] {
+                b' ' => out[indent + 2..indent + 5].fill(Token::Todo),
+                b'x' | b'X' => {
+                    out[indent + 2..indent + 5].fill(Token::Done);
+                    if indent + 5 < out.len() {
+                        out[indent + 5..].fill(Token::Comment);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
     }
 
     // Inline code spans: `...`
@@ -809,5 +844,29 @@ fn highlight_typst_line(line: &str, out: &mut [Token], in_fence: &mut bool) {
             continue;
         }
         i += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_ansi_resets_attributes() {
+        for tok in [
+            Token::Default,
+            Token::Keyword,
+            Token::String,
+            Token::Number,
+            Token::Comment,
+            Token::Heading,
+            Token::Code,
+        ] {
+            assert!(
+                tok.ansi().starts_with("\x1b[0"),
+                "{tok:?} ansi must start with SGR reset: {:?}",
+                tok.ansi()
+            );
+        }
     }
 }

@@ -55,6 +55,30 @@ mv "$TMP" "${INSTALL_DIR}/vmacs"
 echo "Installed vmacs to ${INSTALL_DIR}/vmacs"
 "${INSTALL_DIR}/vmacs" --version
 
+if [ "$(uname -s)" = "Linux" ]; then
+    APP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+    if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}${XDG_CURRENT_DESKTOP:-}" ] || [ -d "$APP_DIR" ]; then
+        mkdir -p "$APP_DIR"
+        cat > "${APP_DIR}/vmacs.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=vmacs
+GenericName=Text Editor
+Comment=Minimalist terminal Emacs editor
+Exec="${INSTALL_DIR}/vmacs" %F
+Icon=accessories-text-editor
+Terminal=true
+Categories=Utility;TextEditor;ConsoleOnly;
+Keywords=editor;text;emacs;terminal;
+MimeType=text/plain;text/markdown;text/x-tex;application/x-shellscript;
+EOF
+        if command -v update-desktop-database >/dev/null 2>&1; then
+            update-desktop-database "$APP_DIR" 2>/dev/null || true
+        fi
+        echo "Installed desktop launcher to ${APP_DIR}/vmacs.desktop"
+    fi
+fi
+
 case ":${PATH}:" in
     *":${INSTALL_DIR}:"*)
         echo "Ready! Run: vmacs [filename]"

@@ -156,10 +156,22 @@ fn reframe_window(win: &mut Window, buf: &Buffer, cols: usize) {
     win.page = page;
 }
 
-fn finish_line(out: &mut String, j: usize, win_cols: usize, has_right_border: bool) {
+fn finish_line(
+    out: &mut String,
+    j: usize,
+    win_cols: usize,
+    has_right_border: bool,
+    line_bg: Option<&str>,
+) {
     out.push_str("\x1b[0m");
+    if let Some(bg) = line_bg {
+        out.push_str(bg);
+    }
     for _ in j..win_cols {
         out.push(' ');
+    }
+    if line_bg.is_some() {
+        out.push_str("\x1b[0m");
     }
     if has_right_border {
         out.push_str("\x1b[0;90m│\x1b[0m");
@@ -173,6 +185,7 @@ pub fn render_window(
     is_current: bool,
     total_cols: usize,
     ghost: Option<&str>,
+    light_bg: bool,
 ) {
     let cols = win.cols.max(1);
     let has_right_border = win.left + win.cols < total_cols;
@@ -205,6 +218,21 @@ pub fn render_window(
     };
     let bracket_pair = if is_current && search_hl.is_none() && region.is_none() {
         find_matching_bracket(buf.text.as_bytes(), win.point)
+    } else {
+        None
+    };
+    let hl_bg = if light_bg {
+        "\x1b[48;5;254m"
+    } else {
+        "\x1b[48;5;236m"
+    };
+    let cur_line_range = if is_current && region.is_none() {
+        let ls = lnstart(buf, win.point);
+        let le = match buf.text[ls..].find('\n') {
+            Some(rel) => ls + rel,
+            None => buf.len(),
+        };
+        Some((ls, le))
     } else {
         None
     };
@@ -243,6 +271,9 @@ pub fn render_window(
                             let first_line = gtext.split('\n').next().unwrap_or("");
                             if !first_line.is_empty() && j < cols {
                                 out.push_str("\x1b[0;38;5;244m");
+                                if cur_line_range.is_some() {
+                                    out.push_str(hl_bg);
+                                }
                                 last_style = None;
                                 for gch in first_line.chars() {
                                     let gw = char_width(gch, j, tw);
@@ -270,22 +301,28 @@ pub fn render_window(
 
             let ch = buf.char_at(scan).unwrap();
             let ch_len = ch.len_utf8();
+            let on_cur_line = cur_line_range.is_some_and(|(ls, le)| scan >= ls && scan <= le);
+            let line_bg = if on_cur_line { Some(hl_bg) } else { None };
             let hl_mode: u8 = if search_hl.is_some_and(|(s, e)| scan >= s && scan < e) {
                 2
             } else if region.is_some_and(|(s, e)| scan >= s && scan < e) {
                 1
             } else if bracket_pair.is_some_and(|(a, b)| scan == a || scan == b) {
                 3
+            } else if on_cur_line {
+                4
             } else {
                 0
             };
-            let hl_ansi = |tok: Token, mode: u8| -> &'static str {
-                match mode {
-                    3 => "\x1b[0;1;30;46m", // bold black on cyan for matching bracket
-                    2 => "\x1b[0;30;43m",   // black on yellow for search match
-                    1 => "\x1b[0;7m",       // reverse video for region
-                    _ => tok.ansi(),
+            let emit_style = |out: &mut String, tok: Token, mode: u8| match mode {
+                3 => out.push_str("\x1b[0;1;30;46m"), // bold black on cyan for matching bracket
+                2 => out.push_str("\x1b[0;30;43m"),   // black on yellow for search match
+                1 => out.push_str("\x1b[0;7m"),       // reverse video for region
+                4 => {
+                    out.push_str(tok.ansi());
+                    out.push_str(hl_bg);
                 }
+                _ => out.push_str(tok.ansi()),
             };
             let tok = tokens
                 .get(scan.saturating_sub(hl_start))
@@ -294,12 +331,12 @@ pub fn render_window(
 
             if ch != '\r' {
                 if ch == '\n' {
-                    if hl_mode > 0 && j < cols {
-                        out.push_str(hl_ansi(Token::Default, hl_mode));
+                    if matches!(hl_mode, 1..=3) && j < cols {
+                        emit_style(out, Token::Default, hl_mode);
                         out.push(' ');
                         j += 1;
                     }
-                    finish_line(out, j, cols, has_right_border);
+                    finish_line(out, j, cols, has_right_border, line_bg);
                     last_style = None;
                     i += 1;
                     j = 0;
@@ -309,7 +346,7 @@ pub fn render_window(
                 } else if ch == '\t' {
                     let style = (Token::Default, hl_mode);
                     if last_style != Some(style) {
-                        out.push_str(hl_ansi(Token::Default, hl_mode));
+                        emit_style(out, Token::Default, hl_mode);
                         last_style = Some(style);
                     }
                     let spaces = tw - (j % tw);
@@ -323,7 +360,7 @@ pub fn render_window(
                 } else if (ch as u32) < 0x20 || ch == '\x7f' {
                     let ctrl_ch = if ch == '\x7f' { '?' } else { ((ch as u8) + b'@') as char };
                     if j + 2 > cols && j > 0 {
-                        finish_line(out, j, cols, has_right_border);
+                        finish_line(out, j, cols, has_right_border, line_bg);
                         last_style = None;
                         i += 1;
                         j = 0;
@@ -334,7 +371,7 @@ pub fn render_window(
                     }
                     let style = (Token::Keyword, hl_mode);
                     if last_style != Some(style) {
-                        out.push_str(hl_ansi(Token::Keyword, hl_mode));
+                        emit_style(out, Token::Keyword, hl_mode);
                         last_style = Some(style);
                     }
                     out.push('^');
@@ -343,7 +380,7 @@ pub fn render_window(
                 } else {
                     let w = char_width(ch, j, tw);
                     if j + w > cols && j > 0 {
-                        finish_line(out, j, cols, has_right_border);
+                        finish_line(out, j, cols, has_right_border, line_bg);
                         last_style = None;
                         i += 1;
                         j = 0;
@@ -355,7 +392,7 @@ pub fn render_window(
 
                     let style = (tok, hl_mode);
                     if last_style != Some(style) {
-                        out.push_str(hl_ansi(tok, hl_mode));
+                        emit_style(out, tok, hl_mode);
                         last_style = Some(style);
                     }
                     out.push(ch);
@@ -363,7 +400,7 @@ pub fn render_window(
                 }
 
                 if j >= cols {
-                    finish_line(out, j, cols, has_right_border);
+                    finish_line(out, j, cols, has_right_border, line_bg);
                     last_style = None;
                     i += 1;
                     j = 0;
@@ -386,10 +423,15 @@ pub fn render_window(
 
         // Clear remaining lines in window
         if i < win.top + win.rows {
-            finish_line(out, j, cols, has_right_border);
+            let eof_bg = if cur_line_range.is_some_and(|(ls, le)| scan >= ls && scan <= le) {
+                Some(hl_bg)
+            } else {
+                None
+            };
+            finish_line(out, j, cols, has_right_border, eof_bg);
             for k in (i + 1)..(win.top + win.rows) {
                 let _ = write!(out, "\x1b[{};{}H", k + 1, win.left + 1);
-                finish_line(out, 0, cols, has_right_border);
+                finish_line(out, 0, cols, has_right_border, None);
             }
         }
         break;
@@ -559,51 +601,70 @@ pub fn render_completions(out: &mut String, rows: usize, cols: usize, items: &[S
     }
 }
 
-pub fn render_buffer_list(
-    out: &mut String,
-    rows: usize,
-    cols: usize,
-    entries: &[(bool, bool, String, usize)],
-    selected: usize,
-) {
-    if entries.is_empty() || rows < 4 || cols < 8 {
+#[derive(Clone)]
+pub struct OverlayRow {
+    pub left: String,
+    pub right: String,
+    pub dim: bool,
+}
+
+impl OverlayRow {
+    pub fn plain(left: String) -> Self {
+        Self {
+            left,
+            right: String::new(),
+            dim: false,
+        }
+    }
+}
+
+pub struct Overlay {
+    pub header: String,
+    pub rows: Vec<OverlayRow>,
+    pub selected: usize,
+}
+
+pub fn render_overlay(out: &mut String, rows: usize, cols: usize, ov: &Overlay) {
+    if ov.rows.is_empty() || rows < 4 || cols < 8 {
         return;
     }
 
-    let shown_rows = entries
+    let shown_rows = ov
+        .rows
         .len()
         .min((rows / 2).clamp(1, 14).min(rows.saturating_sub(3)));
-    let scroll = (selected + 1).saturating_sub(shown_rows);
+    let scroll = (ov.selected + 1).saturating_sub(shown_rows);
     let start_row = rows.saturating_sub(1 + shown_rows);
 
-    let header = format!(
-        " *Buffer List* ({}) — RET: switch  k: kill  q: quit ",
-        entries.len()
-    );
-    render_overlay_header(out, start_row, cols, &header);
+    render_overlay_header(out, start_row, cols, &ov.header);
 
     for r in 0..shown_rows {
         let idx = scroll + r;
-        let (is_cur, is_mod, ref name, size) = entries[idx];
-        let style = if idx == selected { "\x1b[7m" } else { "\x1b[0m" };
-        let _ = write!(out, "\x1b[{};1H{}", start_row + 1 + r, style);
-
-        let left = format!(
-            " {}{}  {}",
-            if is_cur { '.' } else { ' ' },
-            if is_mod { '*' } else { ' ' },
-            name
-        );
-        let right = format!("{} B ", size);
-        let col = write_clipped(out, &left, 0, cols.saturating_sub(right.len() + 1));
-        if cols > col + right.len() {
-            for _ in 0..(cols - col - right.len()) {
-                out.push(' ');
-            }
-            out.push_str(&right);
+        let row = &ov.rows[idx];
+        let style = if idx == ov.selected {
+            "\x1b[7m"
+        } else if row.dim {
+            "\x1b[0;90m"
         } else {
+            "\x1b[0m"
+        };
+        let _ = write!(out, "\x1b[{};1H{}", start_row + 1 + r, style);
+        if row.right.is_empty() {
+            let col = write_clipped(out, &row.left, 0, cols);
             for _ in col..cols {
                 out.push(' ');
+            }
+        } else {
+            let col = write_clipped(out, &row.left, 0, cols.saturating_sub(row.right.len() + 1));
+            if cols > col + row.right.len() {
+                for _ in 0..(cols - col - row.right.len()) {
+                    out.push(' ');
+                }
+                out.push_str(&row.right);
+            } else {
+                for _ in col..cols {
+                    out.push(' ');
+                }
             }
         }
         out.push_str("\x1b[0m");
