@@ -39,7 +39,14 @@ fn parse_checkbox(line: &str) -> Option<(usize, char, bool, usize)> {
     Some((indent, bullet as char, done, after_box))
 }
 
-fn parse_heading_todo(line: &str) -> Option<(usize, usize, Option<bool>)> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeadingState {
+    Todo,
+    Done,
+    Drop,
+}
+
+fn parse_heading_todo(line: &str) -> Option<(usize, usize, Option<HeadingState>)> {
     let bytes = line.as_bytes();
     let indent = bytes.iter().take_while(|&&b| b == b' ' || b == b'\t').count();
     let rest = &line[indent..];
@@ -53,16 +60,18 @@ fn parse_heading_todo(line: &str) -> Option<(usize, usize, Option<bool>)> {
     }
     let body = after_hashes.strip_prefix(' ').unwrap_or("");
     let state = if body == "TODO" || body.starts_with("TODO ") {
-        Some(false)
+        Some(HeadingState::Todo)
     } else if body == "DONE" || body.starts_with("DONE ") {
-        Some(true)
+        Some(HeadingState::Done)
+    } else if body == "DROP" || body.starts_with("DROP ") {
+        Some(HeadingState::Drop)
     } else {
         None
     };
     Some((indent, hashes, state))
 }
 
-fn today_date() -> String {
+pub(crate) fn today_date() -> String {
     let mut t: libc::time_t = 0;
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     unsafe {
@@ -134,14 +143,18 @@ fn toggle_line_with_date(line: &str, date: &str) -> String {
                     format!("{} TODO {}", prefix, body)
                 }
             }
-            Some(false) => {
+            Some(HeadingState::Todo) => {
                 let rest = strip_done_date(body.strip_prefix("TODO").unwrap_or(body)).trim_end();
                 format!("{} DONE{} [{}]", prefix, rest, date)
             }
-            Some(true) => {
+            Some(HeadingState::Done) => {
+                let rest = strip_done_date(body.strip_prefix("DONE").unwrap_or(body)).trim_end();
+                format!("{} DROP{} [{}]", prefix, rest, date)
+            }
+            Some(HeadingState::Drop) => {
                 let rest = strip_done_date(
-                    body.strip_prefix("DONE ")
-                        .or_else(|| body.strip_prefix("DONE"))
+                    body.strip_prefix("DROP ")
+                        .or_else(|| body.strip_prefix("DROP"))
                         .unwrap_or(body),
                 );
                 if rest.is_empty() {
@@ -204,11 +217,11 @@ pub fn scan_todos(text: &str) -> Vec<TodoItem> {
                     done,
                     text: trimmed.to_string(),
                 });
-            } else if let Some((_, _, Some(done))) = parse_heading_todo(line) {
+            } else if let Some((_, _, Some(state))) = parse_heading_todo(line) {
                 items.push(TodoItem {
                     line_num: idx + 1,
                     line_start: offset,
-                    done,
+                    done: !matches!(state, HeadingState::Todo),
                     text: trimmed.to_string(),
                 });
             }
@@ -375,6 +388,10 @@ mod tests {
         );
         assert_eq!(
             toggle_line_with_date("## DONE Write draft [2026-12-06]", d),
+            "## DROP Write draft [2026-12-06]"
+        );
+        assert_eq!(
+            toggle_line_with_date("## DROP Write draft [2026-12-06]", d),
             "## Write draft"
         );
     }

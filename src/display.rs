@@ -270,13 +270,39 @@ pub fn render_window(
                         if at_eol && !gtext.is_empty() && i < win.top + win.rows {
                             let first_line = gtext.split('\n').next().unwrap_or("");
                             if !first_line.is_empty() && j < cols {
+                                let ghost_bg = if cur_line_range.is_some() {
+                                    Some(hl_bg)
+                                } else {
+                                    None
+                                };
                                 out.push_str("\x1b[0;38;5;244m");
-                                if cur_line_range.is_some() {
-                                    out.push_str(hl_bg);
+                                if let Some(bg) = ghost_bg {
+                                    out.push_str(bg);
                                 }
                                 last_style = None;
                                 for gch in first_line.chars() {
-                                    let gw = char_width(gch, j, tw);
+                                    if gch == '\r' {
+                                        continue;
+                                    }
+                                    let mut gw = char_width(gch, j, tw);
+                                    if j + gw > cols && j > 0 {
+                                        if i + 1 >= win.top + win.rows {
+                                            break;
+                                        }
+                                        finish_line(out, j, cols, has_right_border, ghost_bg);
+                                        i += 1;
+                                        j = 0;
+                                        let _ = write!(
+                                            out,
+                                            "\x1b[{};{}H\x1b[0;38;5;244m",
+                                            i + 1,
+                                            win.left + 1
+                                        );
+                                        if let Some(bg) = ghost_bg {
+                                            out.push_str(bg);
+                                        }
+                                        gw = char_width(gch, j, tw);
+                                    }
                                     if j + gw > cols {
                                         break;
                                     }
@@ -284,6 +310,14 @@ pub fn render_window(
                                         for _ in 0..gw {
                                             out.push(' ');
                                         }
+                                    } else if (gch as u32) < 0x20 || gch == '\x7f' {
+                                        let ctrl_ch = if gch == '\x7f' {
+                                            '?'
+                                        } else {
+                                            ((gch as u8) + b'@') as char
+                                        };
+                                        out.push('^');
+                                        out.push(ctrl_ch);
                                     } else {
                                         out.push(gch);
                                     }
@@ -319,10 +353,10 @@ pub fn render_window(
                 2 => out.push_str("\x1b[0;30;43m"),   // black on yellow for search match
                 1 => out.push_str("\x1b[0;7m"),       // reverse video for region
                 4 => {
-                    out.push_str(tok.ansi());
+                    out.push_str(tok.ansi(light_bg));
                     out.push_str(hl_bg);
                 }
-                _ => out.push_str(tok.ansi()),
+                _ => out.push_str(tok.ansi(light_bg)),
             };
             let tok = tokens
                 .get(scan.saturating_sub(hl_start))
@@ -629,14 +663,18 @@ pub fn render_overlay(out: &mut String, rows: usize, cols: usize, ov: &Overlay) 
         return;
     }
 
+    let pad = usize::from(rows >= 5);
     let shown_rows = ov
         .rows
         .len()
-        .min((rows / 2).clamp(1, 14).min(rows.saturating_sub(3)));
+        .min((rows / 2).clamp(1, 14).min(rows.saturating_sub(3 + pad)));
     let scroll = (ov.selected + 1).saturating_sub(shown_rows);
-    let start_row = rows.saturating_sub(1 + shown_rows);
+    let start_row = rows.saturating_sub(1 + pad + shown_rows);
 
     render_overlay_header(out, start_row, cols, &ov.header);
+    if pad == 1 {
+        let _ = write!(out, "\x1b[{};1H\x1b[0m\x1b[K", start_row + 1);
+    }
 
     for r in 0..shown_rows {
         let idx = scroll + r;
@@ -648,7 +686,7 @@ pub fn render_overlay(out: &mut String, rows: usize, cols: usize, ov: &Overlay) 
         } else {
             "\x1b[0m"
         };
-        let _ = write!(out, "\x1b[{};1H{}", start_row + 1 + r, style);
+        let _ = write!(out, "\x1b[{};1H{}", start_row + 1 + pad + r, style);
         if row.right.is_empty() {
             let col = write_clipped(out, &row.left, 0, cols);
             for _ in col..cols {
@@ -739,5 +777,42 @@ mod tests {
         assert_eq!(find_matching_bracket(s, 21), Some((6, 20))); // cursor right after ')'
         assert_eq!(find_matching_bracket(s, 22), Some((22, 30)));
         assert_eq!(find_matching_bracket(s, 0), None);
+    }
+
+    #[test]
+    fn ghost_text_wraps_and_respects_window_bottom() {
+        let mut buf = Buffer::new(1, "test.txt".to_string(), None);
+        buf.text = "hi\nnext".to_string();
+        let mut win = Window::new(1, 0, 0, 3, 6);
+        win.point = 2; // end of "hi"
+
+        let mut out = String::new();
+        render_window(&mut out, &mut win, &buf, true, 6, Some("12345678"), false);
+
+        // Cursor stays at the start of ghost text
+        assert_eq!((win.row, win.col), (0, 2));
+        // Wrapped ghost text continues on row 2 (1-based) and "next" shifts to row 3
+        assert!(out.contains("1234"));
+        assert!(out.contains("\x1b[2;1H\x1b[0;38;5;244m\x1b[48;5;236m5678"));
+        assert!(out.contains("\x1b[3;1H"));
+        assert!(out.contains("next"));
+
+        // Ghost text longer than remaining window height stops before modeline
+        // and still advances epage past point so no spurious reframe occurs.
+        let mut win2 = Window::new(1, 0, 0, 2, 6);
+        win2.point = 2;
+        let mut out2 = String::new();
+        render_window(
+            &mut out2,
+            &mut win2,
+            &buf,
+            true,
+            6,
+            Some("1234567890abcdef"),
+            false,
+        );
+        assert!(out2.contains("\x1b[2;1H\x1b[0;38;5;244m\x1b[48;5;236m567890"));
+        assert!(!out2.contains("abcdef"));
+        assert!(win2.epage > win2.point);
     }
 }

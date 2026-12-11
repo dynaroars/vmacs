@@ -269,16 +269,8 @@ impl DocRunner {
             .ok_or_else(|| "Invalid filename".to_string())?
             .to_string();
 
-        let has_gui = env::var("DISPLAY").is_ok()
-            || env::var("WAYLAND_DISPLAY").is_ok()
-            || cfg!(target_os = "macos");
-        let mut cmd = Command::new("typst");
-        cmd.arg("watch");
-        if has_gui {
-            cmd.arg("--open");
-        }
-        let mut child = cmd
-            .arg(&file_name)
+        let mut child = Command::new("typst")
+            .args(["watch", &file_name])
             .current_dir(&work_dir)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -309,7 +301,7 @@ impl DocRunner {
                 }
                 let _ = tx_err.send(DocEvent::WatchExited {
                     root: r,
-                    status_msg: "typst watch stopped".to_string(),
+                    status_msg: "typst watch stopped (C-c C-l for log)".to_string(),
                 });
             });
         }

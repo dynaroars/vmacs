@@ -83,8 +83,7 @@ cargo build --release
     M-n           Next / alternative ghost suggestion
     M-p           Previous ghost suggestion
     ESC           Dismiss ghost suggestion
-    C-c a         AI edit highlighted region / current line / insert at cursor (`C-_` to undo)
-    M-x           Extended command prompt (Tab completion: `ai-edit`, `ai-model`, `ai-effort`, ...)
+    M-x           Extended command prompt (Tab completion: `goto-line`, `insert-date`, `version`, ...)
     C-l           Recenter screen (center → top → bottom)
 
 ### Search
@@ -129,7 +128,7 @@ cargo build --release
 ## Architecture & Releasing
 
 * **Core (`src/`):** `main.rs`, `term.rs`, `key.rs`, `buffer.rs`, `display.rs`, `editor.rs`
-* **Extensions (`src/extensions/`):** `ai.rs` (AI ghost-text, region edit, model/effort picker), `clipboard.rs` (Wayland/macOS clipboard), `doc.rs` (LaTeX/Typst), `hilite.rs` (syntax highlighting & tab config), `recent.rs` (recent files & cursor places), `todo.rs` (Markdown TODOs), `update.rs` (self-updater)
+* **Extensions (`src/extensions/`):** `ai.rs` (AI ghost-text autocomplete), `clipboard.rs` (Wayland/macOS clipboard), `doc.rs` (LaTeX/Typst), `hilite.rs` (syntax highlighting & tab config), `recent.rs` (recent files & cursor places), `todo.rs` (Markdown TODOs), `update.rs` (self-updater)
 * **Publishing a release:** CI does not run on regular pushes; run `./publish.sh [patch|minor|major|X.Y.Z]` to run tests, bump `Cargo.toml`, commit & tag `vX.Y.Z`, install locally, and push the tag so GitHub Actions builds Linux + macOS binaries for both `vX.Y.Z` and `latest`.
 
 ## License & Attribution

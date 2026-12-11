@@ -324,6 +324,7 @@ impl Editor {
             Key::Ctrl(b'k') => self.kill_to_eol(),
             Key::Ctrl(b'l') => self.recenter(),
             Key::Ctrl(b'n') | Key::Down => self.down(),
+            Key::Ctrl(b'o') => self.open_line(),
             Key::Ctrl(b'p') | Key::Up => self.up(),
             Key::Ctrl(b'r') => self.search(false),
             Key::Ctrl(b's') => self.search(true),
@@ -373,7 +374,6 @@ impl Editor {
             return;
         };
         match k {
-            Key::Char('a') => self.ai_edit_region(),
             Key::Char('g') | Key::Ctrl(b'g') => self.goto_line(),
             Key::Ctrl(b'c') | Key::Char('c') => {
                 let id = self.cur_buf_id();
@@ -385,6 +385,7 @@ impl Editor {
             }
             Key::Ctrl(b't') => self.toggle_todo(),
             Key::Char('t') => self.list_todos(),
+            Key::Char('.') => self.insert_date(),
             Key::Ctrl(b'v') => self.doc_view(),
             Key::Ctrl(b'l') => self.doc_show_log(),
             Key::Esc => self.set_msg("Quit"),
@@ -674,6 +675,15 @@ impl Editor {
         self.ai.on_edit(&self.buffers, id, new_pt);
     }
 
+    fn open_line(&mut self) {
+        let id = self.cur_buf_id();
+        let pt = self.windows[self.cur_win].point;
+        let (_, delta) = self.buf_mut(id).insert_char(pt, '\n');
+        self.windows[self.cur_win].mark = None;
+        self.adjust_other_windows(id, pt, delta);
+        self.ai.on_edit(&self.buffers, id, pt);
+    }
+
     fn insert_newline(&mut self) {
         let id = self.cur_buf_id();
         let pt = self.windows[self.cur_win].point;
@@ -940,62 +950,10 @@ impl Editor {
         self.adjust_other_windows(id, block_start, delta);
     }
 
-    pub(crate) fn pick_from_list(
-        &mut self,
-        title: &str,
-        entries: Vec<String>,
-        initial: usize,
-    ) -> Option<usize> {
-        if entries.is_empty() {
-            return None;
-        }
-        let mut selected = initial.min(entries.len() - 1);
-        loop {
-            let rows = entries
-                .iter()
-                .map(|e| OverlayRow::plain(format!("  {}", e)))
-                .collect();
-            self.overlay = Some(Overlay {
-                header: format!(" {} ({}) — RET: select  q: quit ", title, entries.len()),
-                rows,
-                selected,
-            });
-            let prompt = "Select: C-n/C-p move, RET choose, q quit";
-            self.render(Some((prompt, prompt.len())));
-
-            let Some(k) = read_key(&self.term) else {
-                break;
-            };
-            match k {
-                Key::Ctrl(b'n') | Key::Down => {
-                    if selected + 1 < entries.len() {
-                        selected += 1;
-                    }
-                }
-                Key::Ctrl(b'p') | Key::Up => {
-                    selected = selected.saturating_sub(1);
-                }
-                Key::Enter => {
-                    self.overlay = None;
-                    return Some(selected);
-                }
-                Key::Char('q' | 'Q') | Key::Ctrl(b'g') | Key::Esc => {
-                    break;
-                }
-                Key::Resize => self.resize(),
-                _ => {}
-            }
-        }
-        self.overlay = None;
-        None
-    }
-
     fn execute_extended_command(&mut self) {
         const COMMANDS: &[&str] = &[
-            "ai-edit",
-            "ai-effort",
-            "ai-model",
             "goto-line",
+            "insert-date",
             "list-buffers",
             "list-todos",
             "mark-whole-buffer",
@@ -1015,10 +973,8 @@ impl Editor {
             return;
         };
         match cmd.trim() {
-            "ai-edit" => self.ai_edit_region(),
-            "ai-model" => self.pick_ai_model(),
-            "ai-effort" => self.pick_ai_effort(),
             "goto-line" => self.goto_line(),
+            "insert-date" => self.insert_date(),
             "list-buffers" => self.list_buffers(),
             "list-todos" => self.list_todos(),
             "mark-whole-buffer" => self.mark_whole_buffer(),
@@ -1028,6 +984,16 @@ impl Editor {
             "version" => self.show_version(),
             other => self.set_msg(format!("Unknown command: {}", other)),
         }
+    }
+
+    fn insert_date(&mut self) {
+        let stamp = format!("[{}]", todo::today_date());
+        let id = self.cur_buf_id();
+        let pt = self.windows[self.cur_win].point;
+        let (new_pt, delta) = self.buf_mut(id).insert_str(pt, &stamp, true);
+        self.windows[self.cur_win].point = new_pt;
+        self.windows[self.cur_win].mark = None;
+        self.adjust_other_windows(id, pt, delta);
     }
 
     fn show_version(&mut self) {

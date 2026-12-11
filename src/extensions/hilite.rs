@@ -31,8 +31,9 @@ impl TabConfig {
                 width: 4,
                 hard_tab: true,
             },
-            "md" | "markdown" | "yaml" | "yml" | "json" | "html" | "css" | "js" | "jsx"
-            | "ts" | "tsx" | "mjs" | "cjs" | "rb" | "tex" | "ltx" | "typ" => Self {
+            "md" | "markdown" | "yaml" | "yml" | "json" | "html" | "htm" | "xhtml" | "xml"
+            | "svg" | "css" | "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "rb" | "tex" | "ltx"
+            | "typ" => Self {
                 width: 2,
                 hard_tab: false,
             },
@@ -48,6 +49,7 @@ impl TabConfig {
 pub enum Lang {
     Plain,
     Markdown,
+    Html,
     LaTeX,
     Typst,
     Rust,
@@ -71,7 +73,7 @@ impl Lang {
                 ("//", "")
             }
             "tex" | "ltx" => ("%", ""),
-            "html" | "xml" | "md" | "markdown" => ("<!--", "-->"),
+            "html" | "htm" | "xhtml" | "xml" | "svg" | "md" | "markdown" => ("<!--", "-->"),
             "css" => ("/*", "*/"),
             "sql" | "lua" | "hs" => ("--", ""),
             "el" | "lisp" | "scm" | "clj" => (";", ""),
@@ -90,6 +92,7 @@ impl Lang {
         };
         match ext.as_str() {
             "md" | "markdown" => Lang::Markdown,
+            "html" | "htm" | "xhtml" | "xml" | "svg" => Lang::Html,
             "tex" | "ltx" => Lang::LaTeX,
             "typ" => Lang::Typst,
             "rs" => Lang::Rust,
@@ -116,16 +119,29 @@ pub enum Token {
 }
 
 impl Token {
-    pub fn ansi(self) -> &'static str {
-        match self {
-            Token::Default => "\x1b[0m",
-            Token::Keyword => "\x1b[0;35m",
-            Token::String | Token::Code => "\x1b[0;32m",
-            Token::Number => "\x1b[0;33m",
-            Token::Comment => "\x1b[0;90m",
-            Token::Heading => "\x1b[0;1;36m",
-            Token::Todo => "\x1b[0;1;31m",
-            Token::Done => "\x1b[0;1;32m",
+    pub fn ansi(self, light_bg: bool) -> &'static str {
+        if light_bg {
+            match self {
+                Token::Default => "\x1b[0m",
+                Token::Keyword => "\x1b[0;38;5;90m",
+                Token::String | Token::Code => "\x1b[0;38;5;28m",
+                Token::Number => "\x1b[0;38;5;130m",
+                Token::Comment => "\x1b[0;38;5;242m",
+                Token::Heading => "\x1b[0;1;38;5;25m",
+                Token::Todo => "\x1b[0;1;38;5;160m",
+                Token::Done => "\x1b[0;1;38;5;28m",
+            }
+        } else {
+            match self {
+                Token::Default => "\x1b[0m",
+                Token::Keyword => "\x1b[0;35m",
+                Token::String | Token::Code => "\x1b[0;32m",
+                Token::Number => "\x1b[0;33m",
+                Token::Comment => "\x1b[0;90m",
+                Token::Heading => "\x1b[0;1;36m",
+                Token::Todo => "\x1b[0;1;31m",
+                Token::Done => "\x1b[0;1;32m",
+            }
         }
     }
 }
@@ -141,6 +157,27 @@ fn scan_initial_block_state(lang: Lang, prefix: &str) -> bool {
                 }
             }
             in_fence
+        }
+        Lang::Html => {
+            let bytes = prefix.as_bytes();
+            let mut i = 0;
+            let mut in_comment = false;
+            while i < bytes.len() {
+                if in_comment {
+                    if i + 2 < bytes.len() && &bytes[i..i + 3] == b"-->" {
+                        in_comment = false;
+                        i += 3;
+                    } else {
+                        i += 1;
+                    }
+                } else if i + 3 < bytes.len() && &bytes[i..i + 4] == b"<!--" {
+                    in_comment = true;
+                    i += 4;
+                } else {
+                    i += 1;
+                }
+            }
+            in_comment
         }
         Lang::Rust | Lang::CLike => {
             let bytes = prefix.as_bytes();
@@ -202,6 +239,7 @@ pub fn highlight_slice(lang: Lang, full_text: &str, start: usize, end: usize) ->
 
         match lang {
             Lang::Markdown => highlight_markdown_line(line, out, &mut in_block),
+            Lang::Html => highlight_html_line(line, out, &mut in_block),
             Lang::LaTeX => highlight_latex_line(line, out),
             Lang::Typst => highlight_typst_line(line, out, &mut in_block),
             Lang::Rust => highlight_code_line(line, out, &mut in_block, true),
@@ -248,6 +286,8 @@ fn highlight_markdown_line(line: &str, out: &mut [Token], in_fence: &mut bool) {
                     if body_start + 4 < out.len() {
                         out[body_start + 4..].fill(Token::Comment);
                     }
+                } else if body == "DROP" || body.starts_with("DROP ") {
+                    out[body_start..].fill(Token::Comment);
                 }
             }
             return;
@@ -762,6 +802,23 @@ fn highlight_typst_line(line: &str, out: &mut [Token], in_fence: &mut bool) {
     let mut i = 0;
 
     while i < len {
+        // Escaped character: \x
+        if bytes[i] == b'\\' && i + 1 < len && bytes[i + 1].is_ascii() {
+            i += 2;
+            continue;
+        }
+        // Auto-link URL: http://... or https://... (not a // comment)
+        if (bytes[i..].starts_with(b"http://") || bytes[i..].starts_with(b"https://"))
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+        {
+            while i < len
+                && !bytes[i].is_ascii_whitespace()
+                && !matches!(bytes[i], b')' | b']' | b'}' | b'>' | b'"' | b'\'')
+            {
+                i += 1;
+            }
+            continue;
+        }
         // Line comment: //
         if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'/' {
             out[i..].fill(Token::Comment);
@@ -847,26 +904,194 @@ fn highlight_typst_line(line: &str, out: &mut [Token], in_fence: &mut bool) {
     }
 }
 
+fn highlight_html_line(line: &str, out: &mut [Token], in_comment: &mut bool) {
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+
+    if *in_comment {
+        if let Some(rel) = line.find("-->") {
+            let end = rel + 3;
+            out[..end].fill(Token::Comment);
+            *in_comment = false;
+            i = end;
+        } else {
+            out.fill(Token::Comment);
+            return;
+        }
+    }
+
+    while i < len {
+        // HTML comment: <!-- ... -->
+        if i + 3 < len && &bytes[i..i + 4] == b"<!--" {
+            if let Some(rel) = line[i + 4..].find("-->") {
+                let end = i + 4 + rel + 3;
+                out[i..end].fill(Token::Comment);
+                i = end;
+            } else {
+                out[i..].fill(Token::Comment);
+                *in_comment = true;
+                return;
+            }
+            continue;
+        }
+
+        // Declaration: <!DOCTYPE ...>
+        if i + 1 < len && bytes[i] == b'<' && bytes[i + 1] == b'!' {
+            let start = i;
+            let end = line[i..].find('>').map(|r| i + r + 1).unwrap_or(len);
+            out[start..end].fill(Token::Heading);
+            i = end;
+            continue;
+        }
+
+        // Tag: <tag attr="val"> or </tag> or <?xml ...?>
+        if bytes[i] == b'<'
+            && i + 1 < len
+            && (bytes[i + 1].is_ascii_alphabetic() || matches!(bytes[i + 1], b'/' | b'?'))
+        {
+            let tag_start = i;
+            i += 1;
+            if i < len && matches!(bytes[i], b'/' | b'?') {
+                i += 1;
+            }
+            while i < len
+                && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'-' | b'_' | b':'))
+            {
+                i += 1;
+            }
+            out[tag_start..i].fill(Token::Keyword);
+
+            while i < len {
+                if bytes[i] == b'>' {
+                    out[i] = Token::Keyword;
+                    i += 1;
+                    break;
+                }
+                if i + 1 < len && matches!(bytes[i], b'/' | b'?') && bytes[i + 1] == b'>' {
+                    out[i..i + 2].fill(Token::Keyword);
+                    i += 2;
+                    break;
+                }
+                if bytes[i] == b'"' || bytes[i] == b'\'' {
+                    let quote = bytes[i];
+                    let s = i;
+                    i += 1;
+                    while i < len && bytes[i] != quote {
+                        i += 1;
+                    }
+                    if i < len {
+                        i += 1;
+                    }
+                    out[s..i].fill(Token::String);
+                    continue;
+                }
+                if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+                    let s = i;
+                    while i < len
+                        && (bytes[i].is_ascii_alphanumeric()
+                            || matches!(bytes[i], b'-' | b'_' | b':'))
+                    {
+                        i += 1;
+                    }
+                    out[s..i].fill(Token::Number);
+                    continue;
+                }
+                i += 1;
+            }
+            continue;
+        }
+
+        // Entity: &amp; &#x20;
+        if bytes[i] == b'&' {
+            let start = i;
+            let mut j = i + 1;
+            while j < len && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'#') {
+                j += 1;
+            }
+            if j > start + 1 && j < len && bytes[j] == b';' {
+                out[start..=j].fill(Token::Number);
+                i = j + 1;
+                continue;
+            }
+        }
+
+        i += 1;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn html_highlights_tags_attrs_strings_comments_and_entities() {
+        let doc = "<!DOCTYPE html>\n<!-- multi\nline -->\n<a href=\"/x\">Hi &amp; bye</a>";
+        let toks = highlight_slice(Lang::Html, doc, 0, doc.len());
+        assert_eq!(toks[0], Token::Heading); // <!DOCTYPE html>
+        let comment_start = doc.find("<!--").unwrap();
+        let comment_mid = doc.find("line").unwrap();
+        assert_eq!(toks[comment_start], Token::Comment);
+        assert_eq!(toks[comment_mid], Token::Comment);
+        let tag_a = doc.find("<a").unwrap();
+        assert_eq!(toks[tag_a], Token::Keyword);
+        let attr = doc.find("href").unwrap();
+        assert_eq!(toks[attr], Token::Number);
+        let val = doc.find("\"/x\"").unwrap();
+        assert_eq!(toks[val], Token::String);
+        let text = doc.find("Hi").unwrap();
+        assert_eq!(toks[text], Token::Default);
+        let ent = doc.find("&amp;").unwrap();
+        assert_eq!(toks[ent], Token::Number);
+    }
+
+    #[test]
+    fn typst_urls_and_escapes_do_not_trigger_line_comments() {
+        let doc = "See https://roars.dev#top and (http://example.com) #strong[hi] // note\n\\// literal";
+        let toks = highlight_slice(Lang::Typst, doc, 0, doc.len());
+
+        let url = doc.find("https://roars.dev#top").unwrap();
+        assert!(toks[url..url + "https://roars.dev#top".len()]
+            .iter()
+            .all(|&t| t == Token::Default));
+
+        let http_url = doc.find("http://example.com").unwrap();
+        assert!(toks[http_url..http_url + "http://example.com".len()]
+            .iter()
+            .all(|&t| t == Token::Default));
+
+        let kw = doc.find("#strong").unwrap();
+        assert_eq!(toks[kw], Token::Keyword);
+
+        let comment = doc.find("// note").unwrap();
+        assert!(toks[comment..comment + "// note".len()]
+            .iter()
+            .all(|&t| t == Token::Comment));
+
+        let esc = doc.find("\\// literal").unwrap();
+        assert!(toks[esc..].iter().all(|&t| t == Token::Default));
+    }
+
+    #[test]
     fn token_ansi_resets_attributes() {
-        for tok in [
-            Token::Default,
-            Token::Keyword,
-            Token::String,
-            Token::Number,
-            Token::Comment,
-            Token::Heading,
-            Token::Code,
-        ] {
-            assert!(
-                tok.ansi().starts_with("\x1b[0"),
-                "{tok:?} ansi must start with SGR reset: {:?}",
-                tok.ansi()
-            );
+        for light_bg in [false, true] {
+            for tok in [
+                Token::Default,
+                Token::Keyword,
+                Token::String,
+                Token::Number,
+                Token::Comment,
+                Token::Heading,
+                Token::Code,
+                Token::Todo,
+                Token::Done,
+            ] {
+                assert!(
+                    tok.ansi(light_bg).starts_with("\x1b[0"),
+                    "{tok:?} (light={light_bg}) ansi must start with SGR reset: {:?}",
+                    tok.ansi(light_bg)
+                );
+            }
         }
     }
 }
