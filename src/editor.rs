@@ -1816,6 +1816,140 @@ impl Editor {
         self.switch_window_buffer(target_id);
     }
 
+    pub(crate) fn overlay_isearch(&mut self, selected: &mut usize, forward: bool) -> Option<Key> {
+        let orig_selected = *selected;
+        let mut query = String::new();
+        let mut dir_forward = forward;
+        let mut failing = false;
+        let mut wrapped = false;
+
+        loop {
+            if let Some(ov) = self.overlay.as_mut() {
+                ov.selected = *selected;
+            }
+            let prefix = if failing {
+                "Failing "
+            } else if wrapped {
+                "Wrapped "
+            } else {
+                ""
+            };
+            let dir = if dir_forward {
+                "I-search"
+            } else {
+                "I-search backward"
+            };
+            let prompt = format!("{prefix}{dir}: {query}");
+            self.render(Some((&prompt, prompt.len())));
+
+            let Some(k) = read_key(&self.term) else {
+                return None;
+            };
+            match k {
+                Key::Ctrl(b's') | Key::Ctrl(b'r') => {
+                    dir_forward = matches!(k, Key::Ctrl(b's'));
+                    let step = if query.is_empty() && !self.search_text.is_empty() {
+                        query = self.search_text.clone();
+                        false
+                    } else {
+                        true
+                    };
+                    if let Some(ov) = self.overlay.as_ref() {
+                        match overlay_find_row(&ov.rows, &query, *selected, dir_forward, step) {
+                            Some((idx, w)) => {
+                                *selected = idx;
+                                failing = false;
+                                wrapped = w;
+                            }
+                            None => {
+                                failing = true;
+                                wrapped = false;
+                            }
+                        }
+                    }
+                }
+                Key::Char(ch) => {
+                    query.push(ch);
+                    if let Some(ov) = self.overlay.as_ref() {
+                        match overlay_find_row(&ov.rows, &query, *selected, dir_forward, false) {
+                            Some((idx, w)) => {
+                                *selected = idx;
+                                failing = false;
+                                wrapped = w;
+                            }
+                            None => {
+                                failing = true;
+                                wrapped = false;
+                            }
+                        }
+                    }
+                }
+                Key::Paste(text) => {
+                    let first_line = text.split('\n').next().unwrap_or("");
+                    if !first_line.is_empty() {
+                        query.push_str(first_line);
+                        if let Some(ov) = self.overlay.as_ref() {
+                            match overlay_find_row(&ov.rows, &query, *selected, dir_forward, false)
+                            {
+                                Some((idx, w)) => {
+                                    *selected = idx;
+                                    failing = false;
+                                    wrapped = w;
+                                }
+                                None => {
+                                    failing = true;
+                                    wrapped = false;
+                                }
+                            }
+                        }
+                    }
+                }
+                Key::Backspace => {
+                    query.pop();
+                    if query.is_empty() {
+                        *selected = orig_selected;
+                        failing = false;
+                        wrapped = false;
+                    } else if let Some(ov) = self.overlay.as_ref() {
+                        match overlay_find_row(&ov.rows, &query, orig_selected, dir_forward, false)
+                        {
+                            Some((idx, w)) => {
+                                *selected = idx;
+                                failing = false;
+                                wrapped = w;
+                            }
+                            None => {
+                                failing = true;
+                                wrapped = false;
+                            }
+                        }
+                    }
+                }
+                Key::Ctrl(b'g') | Key::Esc => {
+                    *selected = orig_selected;
+                    if let Some(ov) = self.overlay.as_mut() {
+                        ov.selected = *selected;
+                    }
+                    return None;
+                }
+                Key::Enter => {
+                    if !query.is_empty() {
+                        self.search_text = query;
+                    }
+                    return None;
+                }
+                Key::Resize => self.resize(),
+                Key::Timeout | Key::Unknown => {}
+                other => {
+                    if !query.is_empty() {
+                        self.search_text = query;
+                    }
+                    return Some(other);
+                }
+            }
+        }
+    }
+
     fn list_buffers(&mut self) {
         let cur_id = self.cur_buf_id();
         let mut selected = self
@@ -1823,6 +1957,7 @@ impl Editor {
             .iter()
             .position(|b| b.id == cur_id)
             .unwrap_or(0);
+        let mut pending_key: Option<Key> = None;
 
         loop {
             if self.buffers.is_empty() {
@@ -1852,10 +1987,10 @@ impl Editor {
                 rows,
                 selected,
             });
-            let prompt = "Buffer list: C-n/C-p move, RET switch, k kill, q quit";
+            let prompt = "Buffer list: C-n/C-p move, C-s/C-r search, RET switch, k kill, q quit";
             self.render(Some((prompt, prompt.len())));
 
-            let Some(k) = read_key(&self.term) else {
+            let Some(k) = pending_key.take().or_else(|| read_key(&self.term)) else {
                 break;
             };
             match k {
@@ -1866,6 +2001,12 @@ impl Editor {
                 }
                 Key::Ctrl(b'p') | Key::Up => {
                     selected = selected.saturating_sub(1);
+                }
+                Key::Ctrl(b's') => {
+                    pending_key = self.overlay_isearch(&mut selected, true);
+                }
+                Key::Ctrl(b'r') => {
+                    pending_key = self.overlay_isearch(&mut selected, false);
                 }
                 Key::Enter => {
                     let target_id = self.buffers[selected].id;
@@ -2468,6 +2609,65 @@ fn str_next_char(s: &str, mut idx: usize) -> usize {
     idx
 }
 
+fn overlay_find_row(
+    rows: &[OverlayRow],
+    query: &str,
+    start: usize,
+    forward: bool,
+    step: bool,
+) -> Option<(usize, bool)> {
+    let n = rows.len();
+    if n == 0 {
+        return None;
+    }
+    let start = start.min(n - 1);
+    if query.is_empty() {
+        return Some((start, false));
+    }
+    let case_sensitive = query.chars().any(|c| c.is_uppercase());
+    let q_lower = if case_sensitive {
+        String::new()
+    } else {
+        query.to_lowercase()
+    };
+    let matches = |i: usize| -> bool {
+        if case_sensitive {
+            rows[i].left.contains(query)
+        } else {
+            rows[i].left.to_lowercase().contains(&q_lower)
+        }
+    };
+
+    if forward {
+        let first_start = if step { start + 1 } else { start };
+        for i in first_start..n {
+            if matches(i) {
+                return Some((i, false));
+            }
+        }
+        let wrap_end = if step { start + 1 } else { start };
+        for i in 0..wrap_end.min(n) {
+            if matches(i) {
+                return Some((i, true));
+            }
+        }
+    } else {
+        let first_end = if step { start } else { start + 1 };
+        for i in (0..first_end).rev() {
+            if matches(i) {
+                return Some((i, false));
+            }
+        }
+        let wrap_start = if step { start } else { start + 1 };
+        for i in (wrap_start..n).rev() {
+            if matches(i) {
+                return Some((i, true));
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -2581,5 +2781,31 @@ mod tests {
         assert_eq!(isearch_yank_word(&buf, 7), " baz");
         // At end of line, does not cross newline into next_line
         assert_eq!(isearch_yank_word(&buf, 11), "");
+    }
+
+    #[test]
+    fn overlay_find_row_forward_backward_wrap_and_smart_case() {
+        let rows: Vec<OverlayRow> = ["  ~/src/main.rs", "  ~/src/Editor.rs", "  ~/README.md", "  ~/src/editor_test.rs"]
+            .iter()
+            .map(|s| OverlayRow::plain((*s).into()))
+            .collect();
+
+        // Smart case: lowercase matches Editor.rs and editor_test.rs
+        assert_eq!(overlay_find_row(&rows, "editor", 0, true, false), Some((1, false)));
+        assert_eq!(overlay_find_row(&rows, "editor", 1, true, false), Some((1, false)));
+        assert_eq!(overlay_find_row(&rows, "editor", 1, true, true), Some((3, false)));
+        assert_eq!(overlay_find_row(&rows, "editor", 3, true, true), Some((1, true)));
+
+        // Uppercase enables case-sensitive match
+        assert_eq!(overlay_find_row(&rows, "Editor", 0, true, false), Some((1, false)));
+        assert_eq!(overlay_find_row(&rows, "Editor", 1, true, true), Some((1, true)));
+
+        // Backward search and wrap
+        assert_eq!(overlay_find_row(&rows, "editor", 3, false, false), Some((3, false)));
+        assert_eq!(overlay_find_row(&rows, "editor", 3, false, true), Some((1, false)));
+        assert_eq!(overlay_find_row(&rows, "editor", 1, false, true), Some((3, true)));
+
+        // Missing query returns None
+        assert_eq!(overlay_find_row(&rows, "nonexistent", 0, true, false), None);
     }
 }

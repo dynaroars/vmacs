@@ -184,6 +184,7 @@ impl crate::editor::Editor {
             return;
         }
         let mut selected = 0usize;
+        let mut pending_key: Option<Key> = None;
 
         loop {
             if files.is_empty() {
@@ -202,10 +203,10 @@ impl crate::editor::Editor {
                 rows,
                 selected,
             });
-            let prompt = "Recent files: C-n/C-p move, RET open, d remove, q quit";
+            let prompt = "Recent files: C-n/C-p move, C-s/C-r search, RET open, d remove, q quit";
             self.render(Some((prompt, prompt.len())));
 
-            let Some(k) = read_key(&self.term) else {
+            let Some(k) = pending_key.take().or_else(|| read_key(&self.term)) else {
                 break;
             };
             match k {
@@ -216,6 +217,12 @@ impl crate::editor::Editor {
                 }
                 Key::Ctrl(b'p') | Key::Up => {
                     selected = selected.saturating_sub(1);
+                }
+                Key::Ctrl(b's') => {
+                    pending_key = self.overlay_isearch(&mut selected, true);
+                }
+                Key::Ctrl(b'r') => {
+                    pending_key = self.overlay_isearch(&mut selected, false);
                 }
                 Key::Enter => {
                     let path = files[selected].clone();

@@ -114,6 +114,7 @@ pub enum Token {
     Comment,
     Heading,
     Code,
+    Reference,
     Todo,
     Done,
 }
@@ -128,6 +129,7 @@ impl Token {
                 Token::Number => "\x1b[0;38;5;130m",
                 Token::Comment => "\x1b[0;38;5;242m",
                 Token::Heading => "\x1b[0;1;38;5;25m",
+                Token::Reference => "\x1b[0;38;5;30m",
                 Token::Todo => "\x1b[0;1;38;5;160m",
                 Token::Done => "\x1b[0;1;38;5;28m",
             }
@@ -139,6 +141,7 @@ impl Token {
                 Token::Number => "\x1b[0;33m",
                 Token::Comment => "\x1b[0;90m",
                 Token::Heading => "\x1b[0;1;36m",
+                Token::Reference => "\x1b[0;36m",
                 Token::Todo => "\x1b[0;1;31m",
                 Token::Done => "\x1b[0;1;32m",
             }
@@ -146,76 +149,36 @@ impl Token {
     }
 }
 
-fn scan_initial_block_state(lang: Lang, prefix: &str) -> bool {
+fn paint(out: &mut Option<&mut [Token]>, range: std::ops::Range<usize>, tok: Token) {
+    if let Some(buf) = out.as_deref_mut() {
+        buf[range].fill(tok);
+    }
+}
+
+fn paint_all(out: &mut Option<&mut [Token]>, tok: Token) {
+    if let Some(buf) = out.as_deref_mut() {
+        buf.fill(tok);
+    }
+}
+
+fn highlight_line(lang: Lang, line: &str, out: Option<&mut [Token]>, state: &mut usize) {
     match lang {
-        Lang::Plain | Lang::Script | Lang::LaTeX => false,
-        Lang::Markdown | Lang::Typst => {
-            let mut in_fence = false;
-            for line in prefix.split('\n') {
-                if line.trim_start().starts_with("```") {
-                    in_fence = !in_fence;
-                }
+        Lang::Markdown => highlight_markdown_line(line, out, state),
+        Lang::Html => highlight_html_line(line, out, state),
+        Lang::Typst => highlight_typst_line(line, out, state),
+        Lang::Rust => highlight_code_line(line, out, state, true),
+        Lang::CLike => highlight_code_line(line, out, state, false),
+        Lang::LaTeX => {
+            if let Some(out) = out {
+                highlight_latex_line(line, out);
             }
-            in_fence
         }
-        Lang::Html => {
-            let bytes = prefix.as_bytes();
-            let mut i = 0;
-            let mut in_comment = false;
-            while i < bytes.len() {
-                if in_comment {
-                    if i + 2 < bytes.len() && &bytes[i..i + 3] == b"-->" {
-                        in_comment = false;
-                        i += 3;
-                    } else {
-                        i += 1;
-                    }
-                } else if i + 3 < bytes.len() && &bytes[i..i + 4] == b"<!--" {
-                    in_comment = true;
-                    i += 4;
-                } else {
-                    i += 1;
-                }
+        Lang::Script => {
+            if let Some(out) = out {
+                highlight_script_line(line, out);
             }
-            in_comment
         }
-        Lang::Rust | Lang::CLike => {
-            let bytes = prefix.as_bytes();
-            let mut i = 0;
-            let mut in_block = false;
-            while i < bytes.len() {
-                if in_block {
-                    if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
-                        in_block = false;
-                        i += 2;
-                    } else {
-                        i += 1;
-                    }
-                } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-                    in_block = true;
-                    i += 2;
-                } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
-                    while i < bytes.len() && bytes[i] != b'\n' {
-                        i += 1;
-                    }
-                } else if bytes[i] == b'"' {
-                    i += 1;
-                    while i < bytes.len() && bytes[i] != b'\n' {
-                        if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                            i += 2;
-                        } else if bytes[i] == b'"' {
-                            i += 1;
-                            break;
-                        } else {
-                            i += 1;
-                        }
-                    }
-                } else {
-                    i += 1;
-                }
-            }
-            in_block
-        }
+        Lang::Plain => {}
     }
 }
 
@@ -226,9 +189,19 @@ pub fn highlight_slice(lang: Lang, full_text: &str, start: usize, end: usize) ->
         return tokens;
     }
 
-    let mut in_block = scan_initial_block_state(lang, &full_text[..start]);
-    let mut line_start = 0;
+    let mut state = 0usize;
+    if start > 0
+        && matches!(
+            lang,
+            Lang::Markdown | Lang::Html | Lang::Typst | Lang::Rust | Lang::CLike
+        )
+    {
+        for line in full_text[..start].split('\n') {
+            highlight_line(lang, line, None, &mut state);
+        }
+    }
 
+    let mut line_start = 0;
     while line_start < slice.len() {
         let line_end = match slice[line_start..].find('\n') {
             Some(rel) => line_start + rel,
@@ -236,17 +209,7 @@ pub fn highlight_slice(lang: Lang, full_text: &str, start: usize, end: usize) ->
         };
         let line = &slice[line_start..line_end];
         let out = &mut tokens[line_start..line_end];
-
-        match lang {
-            Lang::Markdown => highlight_markdown_line(line, out, &mut in_block),
-            Lang::Html => highlight_html_line(line, out, &mut in_block),
-            Lang::LaTeX => highlight_latex_line(line, out),
-            Lang::Typst => highlight_typst_line(line, out, &mut in_block),
-            Lang::Rust => highlight_code_line(line, out, &mut in_block, true),
-            Lang::CLike => highlight_code_line(line, out, &mut in_block, false),
-            Lang::Script => highlight_script_line(line, out),
-            Lang::Plain => {}
-        }
+        highlight_line(lang, line, Some(out), &mut state);
 
         line_start = if line_end < slice.len() {
             line_end + 1
@@ -258,17 +221,18 @@ pub fn highlight_slice(lang: Lang, full_text: &str, start: usize, end: usize) ->
     tokens
 }
 
-fn highlight_markdown_line(line: &str, out: &mut [Token], in_fence: &mut bool) {
+fn highlight_markdown_line(line: &str, mut out: Option<&mut [Token]>, state: &mut usize) {
     let trimmed = line.trim_start();
     if trimmed.starts_with("```") {
-        *in_fence = !*in_fence;
-        out.fill(Token::Code);
+        *state = usize::from(*state == 0);
+        paint_all(&mut out, Token::Code);
         return;
     }
-    if *in_fence {
-        out.fill(Token::Code);
+    if *state != 0 {
+        paint_all(&mut out, Token::Code);
         return;
     }
+    let Some(out) = out else { return };
     if trimmed.starts_with('#') {
         let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
         if (1..=6).contains(&hashes)
@@ -337,46 +301,44 @@ fn highlight_markdown_line(line: &str, out: &mut [Token], in_fence: &mut bool) {
     }
 }
 
-fn highlight_code_line(line: &str, out: &mut [Token], in_block: &mut bool, is_rust: bool) {
+fn highlight_code_line(line: &str, mut out: Option<&mut [Token]>, state: &mut usize, is_rust: bool) {
     let bytes = line.as_bytes();
     let len = bytes.len();
     let mut i = 0;
 
     // C/C++ preprocessor directive at start of line
-    if !*in_block && !is_rust && line.trim_start().starts_with('#') {
+    if *state == 0 && !is_rust && line.trim_start().starts_with('#') {
         let start = len - line.trim_start().len();
         let mut end = start + 1;
         while end < len && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
             end += 1;
         }
-        out[start..end].fill(Token::Keyword);
+        paint(&mut out, start..end, Token::Keyword);
         i = end;
     }
 
     while i < len {
-        if *in_block {
+        if *state != 0 {
             if i + 1 < len && bytes[i] == b'*' && bytes[i + 1] == b'/' {
-                out[i] = Token::Comment;
-                out[i + 1] = Token::Comment;
-                *in_block = false;
+                paint(&mut out, i..i + 2, Token::Comment);
+                *state = 0;
                 i += 2;
             } else {
-                out[i] = Token::Comment;
+                paint(&mut out, i..i + 1, Token::Comment);
                 i += 1;
             }
             continue;
         }
 
         if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-            out[i] = Token::Comment;
-            out[i + 1] = Token::Comment;
-            *in_block = true;
+            paint(&mut out, i..i + 2, Token::Comment);
+            *state = 1;
             i += 2;
             continue;
         }
 
         if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'/' {
-            out[i..len].fill(Token::Comment);
+            paint(&mut out, i..len, Token::Comment);
             break;
         }
 
@@ -393,13 +355,13 @@ fn highlight_code_line(line: &str, out: &mut [Token], in_block: &mut bool, is_ru
                     i += 1;
                 }
             }
-            out[start..i].fill(Token::String);
+            paint(&mut out, start..i, Token::String);
             continue;
         }
 
         if bytes[i] == b'\'' {
             if let Some(end) = match_char_literal(bytes, i, is_rust) {
-                out[i..end].fill(Token::String);
+                paint(&mut out, i..end, Token::String);
                 i = end;
                 continue;
             }
@@ -411,7 +373,7 @@ fn highlight_code_line(line: &str, out: &mut [Token], in_block: &mut bool, is_ru
                 while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                     i += 1;
                 }
-                out[start..i].fill(Token::Keyword);
+                paint(&mut out, start..i, Token::Keyword);
                 continue;
             }
             i += 1;
@@ -427,7 +389,7 @@ fn highlight_code_line(line: &str, out: &mut [Token], in_block: &mut bool, is_ru
             {
                 i += 1;
             }
-            out[start..i].fill(Token::Number);
+            paint(&mut out, start..i, Token::Number);
             continue;
         }
 
@@ -438,7 +400,7 @@ fn highlight_code_line(line: &str, out: &mut [Token], in_block: &mut bool, is_ru
             }
             let word = &line[start..i];
             if is_code_keyword(word, is_rust) {
-                out[start..i].fill(Token::Keyword);
+                paint(&mut out, start..i, Token::Keyword);
             }
             continue;
         }
@@ -777,29 +739,50 @@ fn highlight_latex_line(line: &str, out: &mut [Token]) {
     }
 }
 
-fn highlight_typst_line(line: &str, out: &mut [Token], in_fence: &mut bool) {
-    let trimmed = line.trim_start();
-    if trimmed.starts_with("```") {
-        *in_fence = !*in_fence;
-        out.fill(Token::Code);
-        return;
-    }
-    if *in_fence {
-        out.fill(Token::Code);
-        return;
-    }
-    // Typst headings: = Heading, == Subheading, etc.
-    if trimmed.starts_with('=') {
-        let eqs = trimmed.bytes().take_while(|&b| b == b'=').count();
-        if eqs >= 1 && trimmed.as_bytes().get(eqs).is_some_and(|&b| b == b' ') {
-            out.fill(Token::Heading);
-            return;
+fn find_closing_ticks(bytes: &[u8], from: usize, needed: usize) -> Option<usize> {
+    let mut i = from;
+    let len = bytes.len();
+    while i < len {
+        if bytes[i] == b'`' {
+            let start = i;
+            while i < len && bytes[i] == b'`' {
+                i += 1;
+            }
+            if i - start >= needed {
+                return Some(start + needed);
+            }
+        } else {
+            i += 1;
         }
     }
+    None
+}
 
+fn highlight_typst_line(line: &str, mut out: Option<&mut [Token]>, fence_ticks: &mut usize) {
     let bytes = line.as_bytes();
     let len = bytes.len();
     let mut i = 0;
+
+    if *fence_ticks > 0 {
+        if let Some(close_end) = find_closing_ticks(bytes, 0, *fence_ticks) {
+            paint(&mut out, 0..close_end, Token::Code);
+            *fence_ticks = 0;
+            i = close_end;
+        } else {
+            paint_all(&mut out, Token::Code);
+            return;
+        }
+    } else {
+        // Typst headings: = Heading, == Subheading, etc.
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('=') {
+            let eqs = trimmed.bytes().take_while(|&b| b == b'=').count();
+            if eqs >= 1 && trimmed.as_bytes().get(eqs).is_some_and(|&b| b == b' ') {
+                paint_all(&mut out, Token::Heading);
+                return;
+            }
+        }
+    }
 
     while i < len {
         // Escaped character: \x
@@ -821,7 +804,7 @@ fn highlight_typst_line(line: &str, out: &mut [Token], in_fence: &mut bool) {
         }
         // Line comment: //
         if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'/' {
-            out[i..].fill(Token::Comment);
+            paint(&mut out, i..len, Token::Comment);
             return;
         }
         // Inline block comment: /* ... */
@@ -836,20 +819,36 @@ fn highlight_typst_line(line: &str, out: &mut [Token], in_fence: &mut bool) {
             } else {
                 i = len;
             }
-            out[start..i].fill(Token::Comment);
+            paint(&mut out, start..i, Token::Comment);
             continue;
         }
-        // Inline raw code: `...`
+        // Raw code: `...`, `` (empty), or ```...``` (3+ backticks, inline or multi-line)
         if bytes[i] == b'`' {
             let start = i;
-            i += 1;
-            while i < len && bytes[i] != b'`' {
+            while i < len && bytes[i] == b'`' {
                 i += 1;
             }
-            if i < len {
-                i += 1;
+            let ticks = i - start;
+            if ticks >= 3 {
+                if let Some(close_end) = find_closing_ticks(bytes, i, ticks) {
+                    paint(&mut out, start..close_end, Token::Code);
+                    i = close_end;
+                } else {
+                    paint(&mut out, start..len, Token::Code);
+                    *fence_ticks = ticks;
+                    return;
+                }
+            } else if ticks == 2 {
+                paint(&mut out, start..i, Token::Code);
+            } else {
+                while i < len && bytes[i] != b'`' {
+                    i += 1;
+                }
+                if i < len {
+                    i += 1;
+                }
+                paint(&mut out, start..i, Token::Code);
             }
-            out[start..i].fill(Token::Code);
             continue;
         }
         // Math span: $...$
@@ -866,7 +865,7 @@ fn highlight_typst_line(line: &str, out: &mut [Token], in_fence: &mut bool) {
                     i += 1;
                 }
             }
-            out[start..i].fill(Token::Number);
+            paint(&mut out, start..i, Token::Number);
             continue;
         }
         // String literal: "..."
@@ -883,7 +882,7 @@ fn highlight_typst_line(line: &str, out: &mut [Token], in_fence: &mut bool) {
                     i += 1;
                 }
             }
-            out[start..i].fill(Token::String);
+            paint(&mut out, start..i, Token::String);
             continue;
         }
         // Code expression / keyword: #ident (e.g. #set, #show, #let, #import, #figure)
@@ -896,7 +895,25 @@ fn highlight_typst_line(line: &str, out: &mut [Token], in_fence: &mut bool) {
                 i += 1;
             }
             if i > start + 1 {
-                out[start..i].fill(Token::Keyword);
+                paint(&mut out, start..i, Token::Keyword);
+            }
+            continue;
+        }
+        // Citation / reference: @label (e.g. @smith2020, @fig:overview)
+        if bytes[i] == b'@' && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) {
+            let start = i;
+            i += 1;
+            while i < len
+                && (bytes[i].is_ascii_alphanumeric()
+                    || matches!(bytes[i], b'_' | b'-' | b':' | b'.'))
+            {
+                i += 1;
+            }
+            while i > start + 1 && matches!(bytes[i - 1], b'.' | b':') {
+                i -= 1;
+            }
+            if i > start + 1 {
+                paint(&mut out, start..i, Token::Reference);
             }
             continue;
         }
@@ -904,19 +921,19 @@ fn highlight_typst_line(line: &str, out: &mut [Token], in_fence: &mut bool) {
     }
 }
 
-fn highlight_html_line(line: &str, out: &mut [Token], in_comment: &mut bool) {
+fn highlight_html_line(line: &str, mut out: Option<&mut [Token]>, state: &mut usize) {
     let bytes = line.as_bytes();
     let len = bytes.len();
     let mut i = 0;
 
-    if *in_comment {
+    if *state != 0 {
         if let Some(rel) = line.find("-->") {
             let end = rel + 3;
-            out[..end].fill(Token::Comment);
-            *in_comment = false;
+            paint(&mut out, 0..end, Token::Comment);
+            *state = 0;
             i = end;
         } else {
-            out.fill(Token::Comment);
+            paint_all(&mut out, Token::Comment);
             return;
         }
     }
@@ -926,11 +943,11 @@ fn highlight_html_line(line: &str, out: &mut [Token], in_comment: &mut bool) {
         if i + 3 < len && &bytes[i..i + 4] == b"<!--" {
             if let Some(rel) = line[i + 4..].find("-->") {
                 let end = i + 4 + rel + 3;
-                out[i..end].fill(Token::Comment);
+                paint(&mut out, i..end, Token::Comment);
                 i = end;
             } else {
-                out[i..].fill(Token::Comment);
-                *in_comment = true;
+                paint(&mut out, i..len, Token::Comment);
+                *state = 1;
                 return;
             }
             continue;
@@ -940,7 +957,7 @@ fn highlight_html_line(line: &str, out: &mut [Token], in_comment: &mut bool) {
         if i + 1 < len && bytes[i] == b'<' && bytes[i + 1] == b'!' {
             let start = i;
             let end = line[i..].find('>').map(|r| i + r + 1).unwrap_or(len);
-            out[start..end].fill(Token::Heading);
+            paint(&mut out, start..end, Token::Heading);
             i = end;
             continue;
         }
@@ -960,16 +977,16 @@ fn highlight_html_line(line: &str, out: &mut [Token], in_comment: &mut bool) {
             {
                 i += 1;
             }
-            out[tag_start..i].fill(Token::Keyword);
+            paint(&mut out, tag_start..i, Token::Keyword);
 
             while i < len {
                 if bytes[i] == b'>' {
-                    out[i] = Token::Keyword;
+                    paint(&mut out, i..i + 1, Token::Keyword);
                     i += 1;
                     break;
                 }
                 if i + 1 < len && matches!(bytes[i], b'/' | b'?') && bytes[i + 1] == b'>' {
-                    out[i..i + 2].fill(Token::Keyword);
+                    paint(&mut out, i..i + 2, Token::Keyword);
                     i += 2;
                     break;
                 }
@@ -983,7 +1000,7 @@ fn highlight_html_line(line: &str, out: &mut [Token], in_comment: &mut bool) {
                     if i < len {
                         i += 1;
                     }
-                    out[s..i].fill(Token::String);
+                    paint(&mut out, s..i, Token::String);
                     continue;
                 }
                 if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
@@ -994,7 +1011,7 @@ fn highlight_html_line(line: &str, out: &mut [Token], in_comment: &mut bool) {
                     {
                         i += 1;
                     }
-                    out[s..i].fill(Token::Number);
+                    paint(&mut out, s..i, Token::Number);
                     continue;
                 }
                 i += 1;
@@ -1010,7 +1027,7 @@ fn highlight_html_line(line: &str, out: &mut [Token], in_comment: &mut bool) {
                 j += 1;
             }
             if j > start + 1 && j < len && bytes[j] == b';' {
-                out[start..=j].fill(Token::Number);
+                paint(&mut out, start..j + 1, Token::Number);
                 i = j + 1;
                 continue;
             }
@@ -1073,6 +1090,154 @@ mod tests {
     }
 
     #[test]
+    fn typst_highlights_at_citations() {
+        let doc = "See @smith2020. Also (@fig:intro-1, @eq:1.2:) and @ref[p. 5].\nEmail a@b.com, \\@esc, \"@str\", `@code`, // @cmt";
+        let toks = highlight_slice(Lang::Typst, doc, 0, doc.len());
+
+        for cite in ["@smith2020", "@fig:intro-1", "@eq:1.2", "@ref"] {
+            let pos = doc.find(cite).unwrap();
+            assert!(
+                toks[pos..pos + cite.len()]
+                    .iter()
+                    .all(|&t| t == Token::Reference),
+                "expected {cite} to be Reference"
+            );
+        }
+        // Trailing punctuation is not part of the citation
+        let dot = doc.find("@smith2020.").unwrap() + "@smith2020".len();
+        assert_eq!(toks[dot], Token::Default);
+        let colon = doc.find("@eq:1.2:").unwrap() + "@eq:1.2".len();
+        assert_eq!(toks[colon], Token::Default);
+        let bracket = doc.find("@ref[p. 5]").unwrap() + "@ref".len();
+        assert_eq!(toks[bracket], Token::Default);
+
+        // Non-citations remain unaffected
+        let email = doc.find("a@b.com").unwrap();
+        assert!(toks[email..email + "a@b.com".len()]
+            .iter()
+            .all(|&t| t == Token::Default));
+        let esc = doc.find("\\@esc").unwrap();
+        assert!(toks[esc..esc + "\\@esc".len()]
+            .iter()
+            .all(|&t| t == Token::Default));
+        let str_lit = doc.find("\"@str\"").unwrap();
+        assert!(toks[str_lit..str_lit + "\"@str\"".len()]
+            .iter()
+            .all(|&t| t == Token::String));
+        let code = doc.find("`@code`").unwrap();
+        assert!(toks[code..code + "`@code`".len()]
+            .iter()
+            .all(|&t| t == Token::Code));
+        let cmt = doc.find("// @cmt").unwrap();
+        assert!(toks[cmt..cmt + "// @cmt".len()]
+            .iter()
+            .all(|&t| t == Token::Comment));
+    }
+
+    #[test]
+    fn typst_raw_blocks_inside_figures() {
+        let doc = concat!(
+            "#figure(```python\n",
+            "def f():\n",
+            "    return 1\n",
+            "```, caption: [Inline open])\n",
+            "Normal text #strong[after] @ref1\n",
+            "#figure(\n",
+            "  ```python x = 1```,\n",
+            "  caption: [Single line],\n",
+            ")\n",
+            "More text #emph[ok]\n",
+            "#figure(\n",
+            "  ````markdown\n",
+            "  ```python\n",
+            "  x = 2\n",
+            "  ```\n",
+            "  ````,\n",
+            "  caption: [Nested],\n",
+            ")\n",
+            "// ```python not a fence\n",
+            "\"```\" #let y = 3\n",
+        );
+        let toks = highlight_slice(Lang::Typst, doc, 0, doc.len());
+
+        // Mid-line open and mid-line close with trailing caption
+        let fig = doc.find("#figure(```python").unwrap();
+        assert_eq!(toks[fig], Token::Keyword);
+        let py_open = doc.find("```python").unwrap();
+        assert_eq!(toks[py_open], Token::Code);
+        let def_f = doc.find("def f():").unwrap();
+        assert!(toks[def_f..def_f + "def f():".len()]
+            .iter()
+            .all(|&t| t == Token::Code));
+        let cap1 = doc.find("caption: [Inline open]").unwrap();
+        assert!(toks[cap1..cap1 + "caption: [Inline open]".len()]
+            .iter()
+            .all(|&t| t == Token::Default));
+
+        // Normal Typst highlighting resumes after the figure
+        let after = doc.find("Normal text").unwrap();
+        assert_eq!(toks[after], Token::Default);
+        let strong = doc.find("#strong").unwrap();
+        assert_eq!(toks[strong], Token::Keyword);
+        let ref1 = doc.find("@ref1").unwrap();
+        assert_eq!(toks[ref1], Token::Reference);
+
+        // Single-line ```python x = 1``` does not leak fence state
+        let oneline = doc.find("```python x = 1```").unwrap();
+        assert!(toks[oneline..oneline + "```python x = 1```".len()]
+            .iter()
+            .all(|&t| t == Token::Code));
+        assert_eq!(toks[oneline + "```python x = 1```".len()], Token::Default);
+        let emph = doc.find("#emph").unwrap();
+        assert_eq!(toks[emph], Token::Keyword);
+
+        // 4-backtick block containing 3-backtick lines
+        let nested_x = doc.find("x = 2").unwrap();
+        assert_eq!(toks[nested_x], Token::Code);
+        let nested_cap = doc.find("caption: [Nested]").unwrap();
+        assert_eq!(toks[nested_cap], Token::Default);
+
+        // Comments and strings containing ``` do not open a fence
+        let let_y = doc.find("#let").unwrap();
+        assert_eq!(toks[let_y], Token::Keyword);
+
+        // Slice starting mid-document (after figures) matches full-document tokens
+        for anchor in ["Normal text", "def f():", "More text", "x = 2", "\"```\""] {
+            let line_start = doc[..doc.find(anchor).unwrap()]
+                .rfind('\n')
+                .map_or(0, |p| p + 1);
+            let sub = highlight_slice(Lang::Typst, doc, line_start, doc.len());
+            assert_eq!(
+                sub,
+                toks[line_start..],
+                "slice starting at {anchor:?} diverged from full highlight"
+            );
+        }
+    }
+
+    #[test]
+    fn stateful_languages_match_full_highlight_from_any_line() {
+        let cases: &[(Lang, &str)] = &[
+            (Lang::Markdown, "# Title\n```rs\nlet x = 1;\n```\nAfter\n"),
+            (Lang::Html, "<!-- multi\nline -->\n<p>hi</p>\n"),
+            (Lang::Rust, "let s = \"/*\";\n/* multi\nline */\nfn main() {}\n"),
+            (Lang::CLike, "char c = '/'; /* block\ncomment */\nint x = 1;\n"),
+        ];
+        for &(lang, doc) in cases {
+            let full = highlight_slice(lang, doc, 0, doc.len());
+            let mut offset = 0;
+            while offset < doc.len() {
+                let sub = highlight_slice(lang, doc, offset, doc.len());
+                assert_eq!(sub, full[offset..], "{lang:?} diverged at byte {offset}");
+                offset = match doc[offset..].find('\n') {
+                    Some(rel) => offset + rel + 1,
+                    None => doc.len(),
+                };
+            }
+        }
+    }
+
+    #[test]
     fn token_ansi_resets_attributes() {
         for light_bg in [false, true] {
             for tok in [
@@ -1083,6 +1248,7 @@ mod tests {
                 Token::Comment,
                 Token::Heading,
                 Token::Code,
+                Token::Reference,
                 Token::Todo,
                 Token::Done,
             ] {

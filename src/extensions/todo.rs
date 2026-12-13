@@ -293,6 +293,7 @@ impl crate::editor::Editor {
             .iter()
             .rposition(|it| it.line_start <= cur_pt)
             .unwrap_or(0);
+        let mut pending_key: Option<Key> = None;
 
         loop {
             if items.is_empty() {
@@ -317,10 +318,10 @@ impl crate::editor::Editor {
                 rows,
                 selected,
             });
-            let prompt = "TODO list: C-n/C-p move, RET jump, t/SPC toggle, q quit";
+            let prompt = "TODO list: C-n/C-p move, C-s/C-r search, RET jump, t/SPC toggle, q quit";
             self.render(Some((prompt, prompt.len())));
 
-            let Some(k) = read_key(&self.term) else {
+            let Some(k) = pending_key.take().or_else(|| read_key(&self.term)) else {
                 break;
             };
             match k {
@@ -331,6 +332,12 @@ impl crate::editor::Editor {
                 }
                 Key::Ctrl(b'p') | Key::Up => {
                     selected = selected.saturating_sub(1);
+                }
+                Key::Ctrl(b's') => {
+                    pending_key = self.overlay_isearch(&mut selected, true);
+                }
+                Key::Ctrl(b'r') => {
+                    pending_key = self.overlay_isearch(&mut selected, false);
                 }
                 Key::Enter => {
                     let target = items[selected].line_start;
