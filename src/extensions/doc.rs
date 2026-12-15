@@ -501,6 +501,22 @@ pub fn resolve_root(file_path: &str, text: &str, kind: DocKind) -> PathBuf {
     cur
 }
 
+fn default_pdf_viewer() -> String {
+    if let Ok(v) = env::var("VMACS_PDF_VIEWER") {
+        let v = v.trim();
+        if !v.is_empty() {
+            return v.to_string();
+        }
+    }
+    if cfg!(target_os = "macos") {
+        "open".to_string()
+    } else if command_exists("zathura") {
+        "zathura".to_string()
+    } else {
+        "xdg-open".to_string()
+    }
+}
+
 /// Opens the generated PDF in a detached viewer so it never blocks or pollutes the terminal.
 pub fn open_pdf(root: &Path) -> Result<String, String> {
     let pdf = root.with_extension("pdf");
@@ -511,27 +527,26 @@ pub fn open_pdf(root: &Path) -> Result<String, String> {
         ));
     }
 
-    let viewer = env::var("VMACS_PDF_VIEWER")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            if cfg!(target_os = "macos") {
-                "open".to_string()
-            } else {
-                "xdg-open".to_string()
-            }
-        });
-
-    Command::new(&viewer)
-        .arg(&pdf)
+    let viewer = default_pdf_viewer();
+    let mut cmd = Command::new(&viewer);
+    cmd.arg(&pdf)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+    }
+    cmd.spawn()
         .map_err(|e| format!("Failed to launch `{}`: {}", viewer, e))?;
 
-    Ok(format!("Viewing {}", pdf.display()))
+    Ok(format!("Viewing {} ({})", pdf.display(), viewer))
 }
 
 /// Removes common LaTeX auxiliary files next to `root`.

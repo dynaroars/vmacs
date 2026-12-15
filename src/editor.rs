@@ -212,8 +212,9 @@ impl Editor {
 
     pub(crate) fn render(&mut self, prompt_cursor: Option<(&str, usize)>) {
         let (rows, cols) = self.term.size();
-        self.rows = rows;
-        self.cols = cols;
+        if rows != self.rows || cols != self.cols {
+            self.apply_resize(rows, cols);
+        }
 
         let mut out = String::with_capacity(rows * cols + 256);
         out.push_str("\x1b[?25l");
@@ -1635,7 +1636,7 @@ impl Editor {
                 let id = self.cur_buf_id();
                 let pt = self.windows[self.cur_win].point;
                 let (new_pt, delta) = self.buf_mut(id).insert_str(pt, &content, true);
-                self.windows[self.cur_win].point = new_pt;
+                self.windows[self.cur_win].mark = Some(new_pt);
                 self.adjust_other_windows(id, pt, delta);
                 self.set_msg(format!("File \"{}\" {} bytes read.", path, n));
             }
@@ -2089,14 +2090,18 @@ impl Editor {
             self.set_msg(format!("Cannot split a {} line window", cur.rows));
             return;
         }
-        let ntru = (cur.rows - 1) / 2;
-        let ntrl = (cur.rows - 1) - ntru;
-        let mut new_w = Window::new(cur.buf_id, cur.top + ntru + 1, cur.left, ntrl, cur.cols);
+        let mid = (cur.rel_top + cur.rel_bottom) * 0.5;
+        let mut new_w = Window::new(cur.buf_id, 0, cur.left, 0, cur.cols);
+        new_w.rel_top = mid;
+        new_w.rel_bottom = cur.rel_bottom;
+        new_w.rel_left = cur.rel_left;
+        new_w.rel_right = cur.rel_right;
         new_w.point = cur.point;
         new_w.page = cur.page;
         new_w.mark = cur.mark;
-        self.windows[self.cur_win].rows = ntru;
+        self.windows[self.cur_win].rel_bottom = mid;
         self.windows.insert(self.cur_win + 1, new_w);
+        relayout_windows(&mut self.windows, &mut self.cur_win, self.rows, self.cols);
     }
 
     fn split_window_right(&mut self) {
@@ -2105,22 +2110,20 @@ impl Editor {
             self.set_msg(format!("Cannot split a {} column window", cur.cols));
             return;
         }
-        let left_cols = (cur.cols - 1) / 2;
-        let right_cols = (cur.cols - 1) - left_cols;
-        let mut new_w = Window::new(
-            cur.buf_id,
-            cur.top,
-            cur.left + left_cols + 1,
-            cur.rows,
-            right_cols,
-        );
+        let mid = (cur.rel_left + cur.rel_right) * 0.5;
+        let mut new_w = Window::new(cur.buf_id, cur.top, 0, cur.rows, 0);
+        new_w.rel_top = cur.rel_top;
+        new_w.rel_bottom = cur.rel_bottom;
+        new_w.rel_left = mid;
+        new_w.rel_right = cur.rel_right;
         new_w.point = cur.point;
         new_w.page = cur.page;
         new_w.mark = cur.mark;
         new_w.reframe = true;
-        self.windows[self.cur_win].cols = left_cols;
+        self.windows[self.cur_win].rel_right = mid;
         self.windows[self.cur_win].reframe = true;
         self.windows.insert(self.cur_win + 1, new_w);
+        relayout_windows(&mut self.windows, &mut self.cur_win, self.rows, self.cols);
     }
 
     fn delete_window(&mut self) {
@@ -2129,53 +2132,14 @@ impl Editor {
             return;
         }
         let dead = self.windows.remove(self.cur_win);
-        let mut merged = false;
-
-        // Try merging with a neighbor sharing an exact vertical or horizontal edge
-        for w in &mut self.windows {
-            if w.top == dead.top && w.rows == dead.rows {
-                if w.left + w.cols + 1 == dead.left {
-                    w.cols += dead.cols + 1;
-                    w.reframe = true;
-                    merged = true;
-                    break;
-                } else if dead.left + dead.cols + 1 == w.left {
-                    w.left = dead.left;
-                    w.cols += dead.cols + 1;
-                    w.reframe = true;
-                    merged = true;
-                    break;
-                }
-            } else if w.left == dead.left && w.cols == dead.cols {
-                if w.top + w.rows + 1 == dead.top {
-                    w.rows += dead.rows + 1;
-                    w.reframe = true;
-                    merged = true;
-                    break;
-                } else if dead.top + dead.rows + 1 == w.top {
-                    w.top = dead.top;
-                    w.rows += dead.rows + 1;
-                    w.reframe = true;
-                    merged = true;
-                    break;
-                }
-            }
-        }
-
-        if !merged {
-            // Fallback for nested T-splits: give remaining window full screen if 1 left
-            if self.windows.len() == 1 {
-                self.windows[0].top = 0;
-                self.windows[0].left = 0;
-                self.windows[0].rows = self.rows.saturating_sub(2);
-                self.windows[0].cols = self.cols;
-                self.windows[0].reframe = true;
-            }
-        }
-
         if self.cur_win >= self.windows.len() {
             self.cur_win = self.windows.len() - 1;
         }
+        if !merge_dead_window(&mut self.windows, &dead) {
+            self.collapse_to_current_window();
+            return;
+        }
+        relayout_windows(&mut self.windows, &mut self.cur_win, self.rows, self.cols);
     }
 
     fn next_window(&mut self) {
@@ -2183,15 +2147,7 @@ impl Editor {
     }
 
     fn collapse_to_current_window(&mut self) {
-        let mut w = self.windows.remove(self.cur_win);
-        w.top = 0;
-        w.left = 0;
-        w.rows = self.rows.saturating_sub(2);
-        w.cols = self.cols;
-        w.reframe = true;
-        self.windows.clear();
-        self.windows.push(w);
-        self.cur_win = 0;
+        collapse_to_window(&mut self.windows, &mut self.cur_win, self.rows, self.cols);
     }
 
     fn delete_other_windows(&mut self) {
@@ -2202,11 +2158,15 @@ impl Editor {
         self.collapse_to_current_window();
     }
 
-    pub(crate) fn resize(&mut self) {
-        let (rows, cols) = self.term.size();
+    fn apply_resize(&mut self, rows: usize, cols: usize) {
         self.rows = rows;
         self.cols = cols;
-        self.collapse_to_current_window();
+        relayout_windows(&mut self.windows, &mut self.cur_win, rows, cols);
+    }
+
+    pub(crate) fn resize(&mut self) {
+        let (rows, cols) = self.term.size();
+        self.apply_resize(rows, cols);
     }
 
     // --- Prompts & Completion ---
@@ -2338,6 +2298,7 @@ impl Editor {
                     cursor += ch.len_utf8();
                     edited = true;
                 }
+                Key::Resize => self.resize(),
                 _ => {}
             }
             if edited && !self.completions.is_empty() {
@@ -2360,6 +2321,158 @@ impl Editor {
             complete_path(&expand_tilde(prefix))
         })
         .map(|s| expand_tilde(&s))
+    }
+}
+
+const REL_EPS: f64 = 1e-9;
+
+fn rel_eq(a: f64, b: f64) -> bool {
+    (a - b).abs() < REL_EPS
+}
+
+fn merge_dead_window(windows: &mut [Window], dead: &Window) -> bool {
+    let dead_h = dead.rel_bottom - dead.rel_top;
+    let dead_w = dead.rel_right - dead.rel_left;
+
+    // 0: left neighbors, 1: right neighbors, 2: top neighbors, 3: bottom neighbors
+    let mut sides: [Vec<usize>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    let mut spans = [0.0f64; 4];
+
+    for (i, w) in windows.iter().enumerate() {
+        let in_v = w.rel_top >= dead.rel_top - REL_EPS && w.rel_bottom <= dead.rel_bottom + REL_EPS;
+        let in_h = w.rel_left >= dead.rel_left - REL_EPS && w.rel_right <= dead.rel_right + REL_EPS;
+        if in_v && rel_eq(w.rel_right, dead.rel_left) {
+            sides[0].push(i);
+            spans[0] += w.rel_bottom - w.rel_top;
+        } else if in_v && rel_eq(w.rel_left, dead.rel_right) {
+            sides[1].push(i);
+            spans[1] += w.rel_bottom - w.rel_top;
+        } else if in_h && rel_eq(w.rel_bottom, dead.rel_top) {
+            sides[2].push(i);
+            spans[2] += w.rel_right - w.rel_left;
+        } else if in_h && rel_eq(w.rel_top, dead.rel_bottom) {
+            sides[3].push(i);
+            spans[3] += w.rel_right - w.rel_left;
+        }
+    }
+
+    let targets = [dead_h, dead_h, dead_w, dead_w];
+    // Prefer an exact single-window neighbor before expanding a multi-window group.
+    let chosen = (0..4)
+        .find(|&s| sides[s].len() == 1 && rel_eq(spans[s], targets[s]))
+        .or_else(|| (0..4).find(|&s| !sides[s].is_empty() && rel_eq(spans[s], targets[s])));
+
+    let Some(side) = chosen else {
+        return false;
+    };
+    for &i in &sides[side] {
+        let w = &mut windows[i];
+        match side {
+            0 => w.rel_right = dead.rel_right,
+            1 => w.rel_left = dead.rel_left,
+            2 => w.rel_bottom = dead.rel_bottom,
+            _ => w.rel_top = dead.rel_top,
+        }
+        w.reframe = true;
+    }
+    true
+}
+
+fn collapse_to_window(windows: &mut Vec<Window>, cur_win: &mut usize, rows: usize, cols: usize) {
+    let mut w = windows.remove(*cur_win);
+    w.rel_top = 0.0;
+    w.rel_bottom = 1.0;
+    w.rel_left = 0.0;
+    w.rel_right = 1.0;
+    w.top = 0;
+    w.left = 0;
+    w.rows = rows.saturating_sub(2);
+    w.cols = cols;
+    w.reframe = true;
+    windows.clear();
+    windows.push(w);
+    *cur_win = 0;
+}
+
+fn relayout_windows(windows: &mut Vec<Window>, cur_win: &mut usize, rows: usize, cols: usize) {
+    let usable_rows = rows.saturating_sub(1);
+    let total_cols = cols + 1;
+    let min_rows = 1usize;
+    let min_cols = if cols >= 2 { 2usize } else { 1usize };
+
+    loop {
+        if windows.len() <= 1 {
+            if let Some(w) = windows.first_mut() {
+                w.rel_top = 0.0;
+                w.rel_bottom = 1.0;
+                w.rel_left = 0.0;
+                w.rel_right = 1.0;
+                w.top = 0;
+                w.left = 0;
+                w.rows = rows.saturating_sub(2);
+                w.cols = cols;
+                w.reframe = true;
+            }
+            *cur_win = 0;
+            return;
+        }
+
+        let mut layout = Vec::with_capacity(windows.len());
+        let mut too_small_other: Option<usize> = None;
+        let mut cur_too_small = false;
+
+        for (idx, w) in windows.iter().enumerate() {
+            let top = (w.rel_top * usable_rows as f64)
+                .round()
+                .min(usable_rows as f64) as usize;
+            let bottom = (w.rel_bottom * usable_rows as f64)
+                .round()
+                .min(usable_rows as f64) as usize;
+            let left = (w.rel_left * total_cols as f64)
+                .round()
+                .min(total_cols as f64) as usize;
+            let right = (w.rel_right * total_cols as f64)
+                .round()
+                .min(total_cols as f64) as usize;
+
+            let win_rows = bottom.saturating_sub(top + 1);
+            let win_cols = right.saturating_sub(left + 1);
+            if bottom <= top + min_rows || right <= left + min_cols {
+                if idx == *cur_win {
+                    cur_too_small = true;
+                } else if too_small_other.is_none() {
+                    too_small_other = Some(idx);
+                }
+            }
+            layout.push((top, left, win_rows, win_cols));
+        }
+
+        if too_small_other.is_none() && !cur_too_small {
+            for (w, (top, left, win_rows, win_cols)) in windows.iter_mut().zip(layout) {
+                w.top = top;
+                w.left = left;
+                w.rows = win_rows;
+                w.cols = win_cols;
+            }
+            return;
+        }
+
+        // Terminal is too small to fit all splits: drop a non-current window and retry.
+        let drop_idx = too_small_other.unwrap_or_else(|| {
+            if *cur_win + 1 < windows.len() {
+                *cur_win + 1
+            } else {
+                *cur_win - 1
+            }
+        });
+        let dead = windows.remove(drop_idx);
+        if drop_idx < *cur_win {
+            *cur_win -= 1;
+        }
+        if !merge_dead_window(windows, &dead) {
+            collapse_to_window(windows, cur_win, rows, cols);
+            return;
+        }
     }
 }
 
@@ -2807,5 +2920,139 @@ mod tests {
 
         // Missing query returns None
         assert_eq!(overlay_find_row(&rows, "nonexistent", 0, true, false), None);
+    }
+
+    fn split_below_vec(windows: &mut Vec<Window>, cur_win: &mut usize, rows: usize, cols: usize) {
+        let cur = &windows[*cur_win];
+        let mid = (cur.rel_top + cur.rel_bottom) * 0.5;
+        let mut new_w = Window::new(cur.buf_id + 10, 0, cur.left, 0, cur.cols);
+        new_w.rel_top = mid;
+        new_w.rel_bottom = cur.rel_bottom;
+        new_w.rel_left = cur.rel_left;
+        new_w.rel_right = cur.rel_right;
+        windows[*cur_win].rel_bottom = mid;
+        windows.insert(*cur_win + 1, new_w);
+        relayout_windows(windows, cur_win, rows, cols);
+    }
+
+    fn split_right_vec(windows: &mut Vec<Window>, cur_win: &mut usize, rows: usize, cols: usize) {
+        let cur = &windows[*cur_win];
+        let mid = (cur.rel_left + cur.rel_right) * 0.5;
+        let mut new_w = Window::new(cur.buf_id + 10, cur.top, 0, cur.rows, 0);
+        new_w.rel_top = cur.rel_top;
+        new_w.rel_bottom = cur.rel_bottom;
+        new_w.rel_left = mid;
+        new_w.rel_right = cur.rel_right;
+        windows[*cur_win].rel_right = mid;
+        windows.insert(*cur_win + 1, new_w);
+        relayout_windows(windows, cur_win, rows, cols);
+    }
+
+    fn assert_valid_tiling(windows: &[Window], rows: usize, cols: usize) {
+        let h = rows.saturating_sub(1);
+        let w = cols + 1;
+        let mut grid = vec![0usize; h * w];
+        for win in windows {
+            assert!(win.rows >= 1, "window rows too small: {}", win.rows);
+            assert!(win.cols >= 1, "window cols too small: {}", win.cols);
+            let y1 = win.top + win.rows + 1;
+            let x1 = win.left + win.cols + 1;
+            assert!(y1 <= h, "window overflows rows: {} > {}", y1, h);
+            assert!(x1 <= w, "window overflows cols: {} > {}", x1, w);
+            for y in win.top..y1 {
+                for x in win.left..x1 {
+                    grid[y * w + x] += 1;
+                }
+            }
+        }
+        assert!(
+            grid.iter().all(|&c| c == 1),
+            "windows do not form an exact tiling of {}x{}",
+            rows,
+            cols
+        );
+    }
+
+    #[test]
+    fn resize_preserves_horizontal_and_vertical_splits_without_drift() {
+        let mut windows = vec![Window::new(1, 0, 0, 22, 80)];
+        let mut cur_win = 0;
+
+        split_right_vec(&mut windows, &mut cur_win, 24, 80);
+        assert_eq!(windows.len(), 2);
+        assert_valid_tiling(&windows, 24, 80);
+
+        // Repeated 1-col resizes (simulating terminal border drag) must not drift
+        for cols in 81..=160 {
+            relayout_windows(&mut windows, &mut cur_win, 40, cols);
+            assert_eq!(windows.len(), 2);
+            assert_valid_tiling(&windows, 40, cols);
+        }
+        assert_eq!(windows[0].cols, 80);
+        assert_eq!(windows[1].cols, 79);
+
+        // Shrink back down to 80x24
+        for cols in (80..160).rev() {
+            relayout_windows(&mut windows, &mut cur_win, 24, cols);
+            assert_eq!(windows.len(), 2);
+            assert_valid_tiling(&windows, 24, cols);
+        }
+        assert_eq!(windows[0].cols, 40);
+        assert_eq!(windows[1].cols, 39);
+    }
+
+    #[test]
+    fn resize_preserves_nested_t_split_and_handles_t_delete() {
+        let mut windows = vec![Window::new(1, 0, 0, 38, 120)];
+        let mut cur_win = 0;
+
+        // Top + bottom, then split top into left + right
+        split_below_vec(&mut windows, &mut cur_win, 40, 120);
+        split_right_vec(&mut windows, &mut cur_win, 40, 120);
+        assert_eq!(windows.len(), 3);
+        assert_valid_tiling(&windows, 40, 120);
+
+        // Resize across several terminal sizes
+        for &(r, c) in &[(20, 60), (50, 180), (15, 45), (30, 100)] {
+            relayout_windows(&mut windows, &mut cur_win, r, c);
+            assert_eq!(windows.len(), 3);
+            assert_valid_tiling(&windows, r, c);
+        }
+
+        // Delete bottom spanning window (index 2); both top panes should expand downward
+        let dead = windows.remove(2);
+        assert!(merge_dead_window(&mut windows, &dead));
+        relayout_windows(&mut windows, &mut cur_win, 30, 100);
+        assert_eq!(windows.len(), 2);
+        assert_valid_tiling(&windows, 30, 100);
+        assert_eq!(windows[0].rows, 28);
+        assert_eq!(windows[1].rows, 28);
+    }
+
+    #[test]
+    fn resize_drops_splits_gracefully_when_terminal_too_small() {
+        let mut windows = vec![Window::new(1, 0, 0, 38, 100)];
+        let mut cur_win = 0;
+
+        // 3 stacked windows: [0..0.25], [0.25..0.5], [0.5..1.0]
+        split_below_vec(&mut windows, &mut cur_win, 40, 100);
+        split_below_vec(&mut windows, &mut cur_win, 40, 100);
+        assert_eq!(windows.len(), 3);
+        cur_win = 2; // focus bottom window (buf_id = 11)
+        let focused_buf = windows[cur_win].buf_id;
+
+        // Shrink to 6 rows: 3 windows cannot fit (min 2 rows each + 1 msg = 7),
+        // but 2 windows fit cleanly (6 - 1 = 5 usable rows)
+        relayout_windows(&mut windows, &mut cur_win, 6, 100);
+        assert_eq!(windows.len(), 2);
+        assert_eq!(windows[cur_win].buf_id, focused_buf);
+        assert_valid_tiling(&windows, 6, 100);
+
+        // Shrink to 4 rows: only 1 window can fit; focused window survives
+        relayout_windows(&mut windows, &mut cur_win, 4, 100);
+        assert_eq!(windows.len(), 1);
+        assert_eq!(cur_win, 0);
+        assert_eq!(windows[0].buf_id, focused_buf);
+        assert_valid_tiling(&windows, 4, 100);
     }
 }

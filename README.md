@@ -122,7 +122,7 @@ cargo build --release
 ### LaTeX & Typst (`.tex`, `.typ`)
 
     C-c C-c       Smart build/view prompt (auto-switches default to View after clean build; Tab completes commands)
-    C-c C-v       Open generated PDF in system viewer (or `VMACS_PDF_VIEWER`)
+    C-c C-v       Open generated PDF (prefers `zathura` on Linux, else system viewer; override via `VMACS_PDF_VIEWER`)
     C-c C-l       Show `*TeX output*` / `*Typst output*` compiler log buffer
 
 ## Architecture & Releasing

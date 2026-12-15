@@ -7,9 +7,11 @@ use std::time::{Duration, Instant};
 use crate::buffer::Buffer;
 
 const DEBOUNCE_MS: u64 = 350;
+const GEMINI_DEFAULT_MODEL: &str = "gemini-3-flash-preview";
+const GEMINI_FALLBACK_MODEL: &str = "gemini-flash-lite-latest";
 
 enum Provider {
-    Gemini { key: String, model: String },
+    Gemini { key: String, model: Option<String> },
     OpenAI { key: String, model: String },
     None,
 }
@@ -21,8 +23,7 @@ impl Provider {
             if !key.is_empty() {
                 return Provider::Gemini {
                     key,
-                    model: model_override
-                        .unwrap_or_else(|| "gemini-flash-lite-latest".to_string()),
+                    model: model_override,
                 };
             }
         }
@@ -219,16 +220,22 @@ impl AiAssistant {
 
         let (is_gemini, key, model) = match &self.provider {
             Provider::Gemini { key, model } => (true, key.clone(), model.clone()),
-            Provider::OpenAI { key, model } => (false, key.clone(), model.clone()),
+            Provider::OpenAI { key, model } => (false, key.clone(), Some(model.clone())),
             Provider::None => return,
         };
 
         thread::spawn(move || {
             let prompt = build_prompt(&p.filename, &p.prefix, &p.suffix, &p.rejected);
             let result = if is_gemini {
-                call_gemini(&key, &model, &prompt, p.temperature)
+                match model.as_deref() {
+                    Some(m) => call_gemini(&key, m, &prompt, p.temperature),
+                    None => call_gemini(&key, GEMINI_DEFAULT_MODEL, &prompt, p.temperature)
+                        .or_else(|| {
+                            call_gemini(&key, GEMINI_FALLBACK_MODEL, &prompt, p.temperature)
+                        }),
+                }
             } else {
-                call_openai(&key, &model, &prompt, p.temperature)
+                call_openai(&key, model.as_deref().unwrap_or(""), &prompt, p.temperature)
             };
             if let Some(text) = result {
                 let cleaned = clean_completion(&text, &p.prefix);
@@ -289,16 +296,22 @@ fn build_prompt(filename: &str, prefix: &str, suffix: &str, rejected: &[String])
 }
 
 fn call_gemini(key: &str, model: &str, prompt: &str, temperature: f32) -> Option<String> {
+    let thinking = if model == GEMINI_DEFAULT_MODEL {
+        r#","thinkingConfig":{"thinkingLevel":"MINIMAL"}"#
+    } else {
+        ""
+    };
     let body = format!(
-        r#"{{"contents":[{{"parts":[{{"text":"{}"}}]}}],"generationConfig":{{"maxOutputTokens":64,"temperature":{:.1}}}}}"#,
+        r#"{{"contents":[{{"parts":[{{"text":"{}"}}]}}],"generationConfig":{{"maxOutputTokens":64,"temperature":{:.1}{}}}}}"#,
         json_escape(prompt),
-        temperature
+        temperature,
+        thinking
     );
     let url = format!(
         "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
         model
     );
-    let resp = curl_post(&url, "6", &format!("x-goog-api-key: {}", key), &body)?;
+    let resp = curl_post(&url, "10", &format!("x-goog-api-key: {}", key), &body)?;
     extract_json_string_field(&resp, "\"text\"")
 }
 
