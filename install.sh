@@ -56,24 +56,54 @@ echo "Installed vmacs to ${INSTALL_DIR}/vmacs"
 "${INSTALL_DIR}/vmacs" --version
 
 if [ "$(uname -s)" = "Linux" ]; then
-    APP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+    DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}"
+    APP_DIR="${DATA_DIR}/applications"
+    ICON_DIR="${DATA_DIR}/icons/hicolor/scalable/apps"
     if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}${XDG_CURRENT_DESKTOP:-}" ] || [ -d "$APP_DIR" ]; then
-        mkdir -p "$APP_DIR"
+        mkdir -p "$APP_DIR" "$ICON_DIR"
+        if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/vmacs.svg" ]; then
+            cp "${SCRIPT_DIR}/vmacs.svg" "${ICON_DIR}/vmacs.svg"
+            ICON_NAME="vmacs"
+        else
+            ICON_NAME="accessories-text-editor"
+        fi
+        VEX_BIN=""
+        if [ -x "${INSTALL_DIR}/vex" ]; then
+            VEX_BIN="${INSTALL_DIR}/vex"
+        elif command -v vex >/dev/null 2>&1; then
+            VEX_BIN="$(command -v vex)"
+        fi
+        if [ -n "$VEX_BIN" ]; then
+            EXEC_LINE="\"${VEX_BIN}\" -i vmacs -- \"${INSTALL_DIR}/vmacs\" %F"
+            TERM_LINE="false"
+            WM_CLASS_LINE="StartupWMClass=vmacs"
+        else
+            EXEC_LINE="\"${INSTALL_DIR}/vmacs\" %F"
+            TERM_LINE="true"
+            WM_CLASS_LINE=""
+        fi
         cat > "${APP_DIR}/vmacs.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=vmacs
 GenericName=Text Editor
 Comment=Minimalist terminal Emacs editor
-Exec="${INSTALL_DIR}/vmacs" %F
-Icon=accessories-text-editor
-Terminal=true
-Categories=Utility;TextEditor;ConsoleOnly;
+Exec=${EXEC_LINE}
+Icon=${ICON_NAME}
+Terminal=${TERM_LINE}
+${WM_CLASS_LINE:+${WM_CLASS_LINE}
+}Categories=Utility;TextEditor;ConsoleOnly;
 Keywords=editor;text;emacs;terminal;
 MimeType=text/plain;text/markdown;text/x-tex;application/x-shellscript;
 EOF
+        if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+            gtk-update-icon-cache -f -t "${DATA_DIR}/icons/hicolor" 2>/dev/null || true
+        fi
         if command -v update-desktop-database >/dev/null 2>&1; then
             update-desktop-database "$APP_DIR" 2>/dev/null || true
+        fi
+        if command -v kbuildsycoca6 >/dev/null 2>&1; then
+            kbuildsycoca6 2>/dev/null || true
         fi
         echo "Installed desktop launcher to ${APP_DIR}/vmacs.desktop"
     fi
