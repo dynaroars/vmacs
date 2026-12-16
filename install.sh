@@ -58,11 +58,12 @@ echo "Installed vmacs to ${INSTALL_DIR}/vmacs"
 if [ "$(uname -s)" = "Linux" ]; then
     DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}"
     APP_DIR="${DATA_DIR}/applications"
-    ICON_DIR="${DATA_DIR}/icons/hicolor/scalable/apps"
+    ICON_DIR="${DATA_DIR}/icons/hicolor/256x256/apps"
     if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}${XDG_CURRENT_DESKTOP:-}" ] || [ -d "$APP_DIR" ]; then
         mkdir -p "$APP_DIR" "$ICON_DIR"
-        if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/vmacs.svg" ]; then
-            cp "${SCRIPT_DIR}/vmacs.svg" "${ICON_DIR}/vmacs.svg"
+        if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/vmacs.png" ]; then
+            cp "${SCRIPT_DIR}/vmacs.png" "${ICON_DIR}/vmacs.png"
+            rm -f "${DATA_DIR}/icons/hicolor/scalable/apps/vmacs.svg"
             ICON_NAME="vmacs"
         else
             ICON_NAME="accessories-text-editor"

@@ -1,4 +1,4 @@
-# <img src="vmacs.svg" width="36" align="absmiddle" alt=""> vmacs
+# <img src="vmacs.png" width="36" align="absmiddle" alt=""> vmacs
 
 A minimalist, terminal-only Emacs variant written in Rust — zero `ncurses` dependency (uses raw POSIX `termios` and ANSI escape sequences).
 
