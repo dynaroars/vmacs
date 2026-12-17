@@ -1,11 +1,13 @@
 use std::env;
 use std::fs;
 use std::io::{BufRead, BufReader};
+#[cfg(unix)]
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DocKind {
@@ -67,6 +69,8 @@ pub struct DocRunner {
     pub last_kind: Option<DocKind>,
     last_good_root: Option<PathBuf>,
     last_good_time: Option<SystemTime>,
+    #[cfg(unix)]
+    sync_sock: Option<(PathBuf, UnixListener)>,
 }
 
 impl DocRunner {
@@ -82,11 +86,75 @@ impl DocRunner {
             last_kind: None,
             last_good_root: None,
             last_good_time: None,
+            #[cfg(unix)]
+            sync_sock: None,
         }
     }
 
     pub fn is_active(&self) -> bool {
+        #[cfg(unix)]
+        if self.sync_sock.is_some() {
+            return true;
+        }
         self.building || self.watch.is_some()
+    }
+
+    #[cfg(unix)]
+    pub fn ensure_sync_sock(&mut self) -> Option<PathBuf> {
+        if let Some((ref p, _)) = self.sync_sock {
+            return Some(p.clone());
+        }
+        let dir = env::var("XDG_RUNTIME_DIR")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"));
+        let path = dir.join(format!("vmacs-{}.sock", std::process::id()));
+        let listener = UnixListener::bind(&path).ok()?;
+        listener.set_nonblocking(true).ok()?;
+        self.sync_sock = Some((path.clone(), listener));
+        Some(path)
+    }
+
+    #[cfg(not(unix))]
+    pub fn ensure_sync_sock(&mut self) -> Option<PathBuf> {
+        None
+    }
+
+    #[cfg(unix)]
+    pub fn has_sync_sock(&self) -> bool {
+        self.sync_sock.is_some()
+    }
+
+    #[cfg(not(unix))]
+    pub fn has_sync_sock(&self) -> bool {
+        false
+    }
+
+    #[cfg(unix)]
+    pub fn poll_inverse_sync(&self) -> Option<(PathBuf, usize)> {
+        let (_, listener) = self.sync_sock.as_ref()?;
+        let mut latest = None;
+        while let Ok((stream, _)) = listener.accept() {
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
+            let reader = BufReader::new(stream);
+            for line in reader.lines().map_while(Result::ok) {
+                let mut parts = line.splitn(3, '\t');
+                if parts.next() == Some("GOTO") {
+                    if let (Some(l_s), Some(f_s)) = (parts.next(), parts.next()) {
+                        if let Ok(l) = l_s.parse::<usize>() {
+                            latest = Some((PathBuf::from(f_s), l));
+                        }
+                    }
+                }
+            }
+        }
+        latest
+    }
+
+    #[cfg(not(unix))]
+    pub fn poll_inverse_sync(&self) -> Option<(PathBuf, usize)> {
+        None
     }
 
     pub fn is_watching(&self, root: &Path) -> bool {
@@ -184,6 +252,7 @@ impl DocRunner {
                 "latexmk".into(),
                 vec![
                     "-pdf".into(),
+                    "-synctex=1".into(),
                     "-interaction=nonstopmode".into(),
                     "-file-line-error".into(),
                     file_name,
@@ -195,6 +264,7 @@ impl DocRunner {
                 (
                     bin.clone(),
                     vec![
+                        "-synctex=1".into(),
                         "-interaction=nonstopmode".into(),
                         "-file-line-error".into(),
                         file_name,
@@ -355,10 +425,11 @@ impl DocRunner {
     }
 
     /// Polls background build/watch events.
-    /// Returns `(status_message, log_updated)`.
-    pub fn poll(&mut self) -> (Option<String>, bool) {
+    /// Returns `(status_message, log_updated, finished_latex_root)`.
+    pub fn poll(&mut self) -> (Option<String>, bool, Option<PathBuf>) {
         let mut msg: Option<String> = None;
         let mut log_updated = false;
+        let mut built_latex_root: Option<PathBuf> = None;
 
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
@@ -375,6 +446,9 @@ impl DocRunner {
                     log_updated = true;
 
                     if ok {
+                        if kind == DocKind::LaTeX {
+                            built_latex_root = Some(root.clone());
+                        }
                         self.last_good_root = Some(root);
                         self.last_good_time = Some(SystemTime::now());
                         msg = Some(format!(
@@ -417,13 +491,17 @@ impl DocRunner {
             }
         }
 
-        (msg, log_updated)
+        (msg, log_updated, built_latex_root)
     }
 }
 
 impl Drop for DocRunner {
     fn drop(&mut self) {
         self.stop_watch();
+        #[cfg(unix)]
+        if let Some((path, _)) = self.sync_sock.take() {
+            let _ = fs::remove_file(path);
+        }
     }
 }
 
@@ -508,7 +586,9 @@ fn default_pdf_viewer() -> String {
             return v.to_string();
         }
     }
-    if cfg!(target_os = "macos") {
+    if command_exists("vue") {
+        "vue".to_string()
+    } else if cfg!(target_os = "macos") {
         "open".to_string()
     } else if command_exists("zathura") {
         "zathura".to_string()
@@ -517,8 +597,20 @@ fn default_pdf_viewer() -> String {
     }
 }
 
+fn is_vue_viewer(viewer: &str) -> bool {
+    Path::new(viewer)
+        .file_name()
+        .and_then(|n| n.to_str())
+        == Some("vue")
+}
+
 /// Opens the generated PDF in a detached viewer so it never blocks or pollutes the terminal.
-pub fn open_pdf(root: &Path) -> Result<String, String> {
+/// When using `vue`, passes SyncTeX forward-search target and `vmacs` inverse-search socket.
+pub fn open_pdf(
+    root: &Path,
+    sync_target: Option<(&Path, usize)>,
+    vmacs_sock: Option<&Path>,
+) -> Result<String, String> {
     let pdf = root.with_extension("pdf");
     if !pdf.exists() {
         return Err(format!(
@@ -529,6 +621,15 @@ pub fn open_pdf(root: &Path) -> Result<String, String> {
 
     let viewer = default_pdf_viewer();
     let mut cmd = Command::new(&viewer);
+    if is_vue_viewer(&viewer) {
+        if let Some(sock) = vmacs_sock {
+            cmd.arg("--vmacs-sock").arg(sock);
+        }
+        if let Some((src_file, line)) = sync_target {
+            cmd.arg("--sync")
+                .arg(format!("{}:{}", src_file.display(), line));
+        }
+    }
     cmd.arg(&pdf)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -592,6 +693,7 @@ fn default_latex_cmd(file_name: String) -> (String, Vec<String>, String) {
             "latexmk".into(),
             vec![
                 "-pdf".into(),
+                "-synctex=1".into(),
                 "-interaction=nonstopmode".into(),
                 "-file-line-error".into(),
                 file_name,
@@ -602,6 +704,7 @@ fn default_latex_cmd(file_name: String) -> (String, Vec<String>, String) {
         (
             "pdflatex".into(),
             vec![
+                "-synctex=1".into(),
                 "-interaction=nonstopmode".into(),
                 "-file-line-error".into(),
                 file_name,
@@ -690,7 +793,7 @@ impl crate::editor::Editor {
     }
 
     pub(crate) fn poll_doc(&mut self) -> bool {
-        let (msg, log_updated) = self.doc.poll();
+        let (msg, log_updated, built_latex_root) = self.doc.poll();
         let mut changed = false;
         if log_updated {
             self.sync_doc_log_buffer();
@@ -700,7 +803,62 @@ impl crate::editor::Editor {
             self.set_msg(m);
             changed = true;
         }
+        // If a LaTeX build succeeded while vue is linked, forward-sync automatically.
+        if let Some(root) = built_latex_root {
+            if self.doc.has_sync_sock() && is_vue_viewer(&default_pdf_viewer()) {
+                let target = self.current_sync_target();
+                let sock = self.doc.ensure_sync_sock();
+                let _ = open_pdf(
+                    &root,
+                    target.as_ref().map(|(p, l)| (p.as_path(), *l)),
+                    sock.as_deref(),
+                );
+            }
+        }
+        // Handle inverse-search jumps sent from vue (Ctrl+Click).
+        if let Some((file, line)) = self.doc.poll_inverse_sync() {
+            if let Some(path_str) = file.to_str() {
+                if !self.open_file(path_str) {
+                    return true;
+                }
+                let id = self.cur_buf_id();
+                if let Some(pt) = self.buf(id).line_to_point(line) {
+                    self.windows[self.cur_win].point = pt;
+                    self.windows[self.cur_win].reframe = true;
+                }
+                let fname = file
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path_str.to_string());
+                self.set_msg(format!("SyncTeX -> {}:{}", fname, line));
+                changed = true;
+            }
+        }
         changed
+    }
+
+    fn current_sync_target(&self) -> Option<(PathBuf, usize)> {
+        let id = self.cur_buf_id();
+        let b = self.buf(id);
+        let fname = b.fname.as_deref()?;
+        let pt = self.windows[self.cur_win].point.min(b.text.len());
+        let line = b.text[..pt].bytes().filter(|&c| c == b'\n').count() + 1;
+        let path = fs::canonicalize(fname).unwrap_or_else(|_| PathBuf::from(fname));
+        Some((path, line))
+    }
+
+    fn open_doc_pdf(&mut self, root: &Path) -> Result<String, String> {
+        let target = self.current_sync_target();
+        let sock = if is_vue_viewer(&default_pdf_viewer()) {
+            self.doc.ensure_sync_sock()
+        } else {
+            None
+        };
+        open_pdf(
+            root,
+            target.as_ref().map(|(p, l)| (p.as_path(), *l)),
+            sock.as_deref(),
+        )
     }
 
     fn current_doc(&self) -> Option<(DocKind, PathBuf)> {
@@ -739,7 +897,7 @@ impl crate::editor::Editor {
         };
 
         match cmd.to_ascii_lowercase().as_str() {
-            "view" => match open_pdf(&root) {
+            "view" => match self.open_doc_pdf(&root) {
                 Ok(m) | Err(m) => self.set_msg(m),
             },
             "clean" => {
@@ -781,7 +939,7 @@ impl crate::editor::Editor {
             self.set_msg("Not a LaTeX (.tex) or Typst (.typ) file");
             return;
         };
-        match open_pdf(&root) {
+        match self.open_doc_pdf(&root) {
             Ok(m) | Err(m) => self.set_msg(m),
         }
     }

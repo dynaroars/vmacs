@@ -46,7 +46,7 @@ fn parse_csi(term: &Terminal) -> Key {
     let mut len = 0;
 
     while len < seq.len() {
-        match term.read_byte(25) {
+        match term.read_continuation(25) {
             ReadByte::Byte(b) => {
                 seq[len] = b;
                 len += 1;
@@ -102,7 +102,7 @@ fn parse_csi(term: &Terminal) -> Key {
 fn read_bracketed_paste(term: &Terminal) -> String {
     const END_SEQ: &[u8] = b"\x1b[201~";
     let mut raw = Vec::new();
-    while let ReadByte::Byte(b) = term.read_byte(200) {
+    while let ReadByte::Byte(b) = term.read_continuation(-1) {
         raw.push(b);
         if raw.ends_with(END_SEQ) {
             raw.truncate(raw.len() - END_SEQ.len());
@@ -117,7 +117,7 @@ fn normalize_paste(s: &str) -> String {
 }
 
 fn parse_ss3(term: &Terminal) -> Key {
-    match term.read_byte(25) {
+    match term.read_continuation(25) {
         ReadByte::Byte(b'H') => Key::Home,
         ReadByte::Byte(b'F') => Key::End,
         ReadByte::Byte(b'A') => Key::Up,
@@ -129,7 +129,7 @@ fn parse_ss3(term: &Terminal) -> Key {
 }
 
 fn parse_escape(term: &Terminal) -> Key {
-    match term.read_byte(50) {
+    match term.read_continuation(50) {
         ReadByte::Timeout => Key::Esc,
         ReadByte::Resized => Key::Resize,
         ReadByte::Eof => Key::Esc,
@@ -164,7 +164,7 @@ pub fn read_key_timeout(term: &Terminal, timeout_ms: i32) -> Option<Key> {
                 buf[0] = b;
                 let mut got = 1;
                 while got < need {
-                    if let ReadByte::Byte(nb) = term.read_byte(20) {
+                    if let ReadByte::Byte(nb) = term.read_continuation(20) {
                         buf[got] = nb;
                         got += 1;
                     } else {

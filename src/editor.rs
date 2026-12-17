@@ -75,18 +75,12 @@ impl Editor {
 
         let mut initial_point = 0usize;
         let buf_id = if let Some(path) = initial_file {
-            let id = ed.create_buffer(path.to_string(), Some(path.to_string()));
-            match ed.buf_mut(id).load_file(path) {
-                Ok(n) => {
-                    recent::record(path);
-                    if let Some(pt) = recent::load_place(path) {
-                        initial_point = ed.buf(id).clamp_boundary(pt);
-                    }
-                    ed.set_msg(format!("File \"{}\" {} bytes read.", path, n));
-                }
-                Err(_) => ed.set_msg(format!("New file {}", path)),
+            if let Some(id) = ed.load_buffer(path) {
+                initial_point = ed.buf(id).saved_point;
+                id
+            } else {
+                ed.create_buffer("*scratch*".to_string(), None)
             }
-            id
         } else {
             ed.create_buffer("*scratch*".to_string(), None)
         };
@@ -1558,12 +1552,20 @@ impl Editor {
         w.reframe = page == 0 && pt > 0;
     }
 
-    pub(crate) fn open_file(&mut self, path: &str) {
-        if let Some(id) = self.find_buffer_id(path) {
+    pub(crate) fn open_file(&mut self, path: &str) -> bool {
+        let id = if let Some(id) = self.find_buffer_id(path) {
             recent::record(path);
-            self.switch_window_buffer(id);
-            return;
-        }
+            id
+        } else if let Some(id) = self.load_buffer(path) {
+            id
+        } else {
+            return false;
+        };
+        self.switch_window_buffer(id);
+        true
+    }
+
+    fn load_buffer(&mut self, path: &str) -> Option<usize> {
         let id = self.create_buffer(path.to_string(), Some(path.to_string()));
         match self.buf_mut(id).load_file(path) {
             Ok(n) => {
@@ -1574,9 +1576,16 @@ impl Editor {
                 }
                 self.set_msg(format!("File \"{}\" {} bytes read.", path, n));
             }
-            Err(_) => self.set_msg(format!("New file {}", path)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.set_msg(format!("New file {path}"));
+            }
+            Err(e) => {
+                self.buffers.retain(|b| b.id != id);
+                self.set_msg(format!("Failed to read {path}: {e}"));
+                return None;
+            }
         }
-        self.switch_window_buffer(id);
+        Some(id)
     }
 
     fn find_file(&mut self) {
@@ -1612,11 +1621,11 @@ impl Editor {
                 self.switch_window_buffer(existing);
                 return;
             }
+        }
+        if self.reload_buffer(id, &path) {
             let b = self.buf_mut(id);
             b.name = path.clone();
             b.fname = Some(path.clone());
-        }
-        if self.reload_buffer(id, &path) {
             recent::record(&path);
             let n = self.buf(id).len();
             self.set_msg(format!("File \"{}\" {} bytes read.", path, n));
@@ -1629,9 +1638,8 @@ impl Editor {
         let Some(path) = self.prompt_filename("Insert file: ") else {
             return;
         };
-        match fs::read(&path) {
-            Ok(bytes) => {
-                let content = String::from_utf8_lossy(&bytes).into_owned();
+        match fs::read_to_string(&path) {
+            Ok(content) => {
                 let n = content.len();
                 let id = self.cur_buf_id();
                 let pt = self.windows[self.cur_win].point;
@@ -1640,7 +1648,7 @@ impl Editor {
                 self.adjust_other_windows(id, pt, delta);
                 self.set_msg(format!("File \"{}\" {} bytes read.", path, n));
             }
-            Err(_) => self.set_msg(format!("Failed to find file \"{}\".", path)),
+            Err(e) => self.set_msg(format!("Failed to read {path}: {e}")),
         }
     }
 

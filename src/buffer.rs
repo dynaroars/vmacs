@@ -66,7 +66,7 @@ impl Buffer {
         if pt == 0 {
             return 0;
         }
-        let mut p = pt.min(self.text.len()) - 1;
+        let mut p = pt.min(self.text.len()).saturating_sub(1);
         while p > 0 && !self.text.is_char_boundary(p) {
             p -= 1;
         }
@@ -90,8 +90,7 @@ impl Buffer {
     }
 
     pub fn load_file(&mut self, path: &str) -> io::Result<usize> {
-        let bytes = fs::read(path)?;
-        let content = String::from_utf8_lossy(&bytes).into_owned();
+        let content = fs::read_to_string(path)?;
         let len = content.len();
         self.text = content;
         self.modified = false;
@@ -102,10 +101,16 @@ impl Buffer {
     }
 
     pub fn save_file(&mut self, path: &str) -> io::Result<usize> {
-        if !self.text.is_empty() && !self.text.ends_with('\n') {
+        let add_newline = !self.text.is_empty() && !self.text.ends_with('\n');
+        if add_newline {
             self.text.push('\n');
         }
-        fs::write(path, self.text.as_bytes())?;
+        if let Err(err) = fs::write(path, self.text.as_bytes()) {
+            if add_newline {
+                self.text.pop();
+            }
+            return Err(err);
+        }
         self.modified = false;
         self.disk_mtime = file_mtime(path);
         for u in &mut self.undo_ring {
@@ -115,16 +120,16 @@ impl Buffer {
     }
 
     pub fn changed_on_disk(&self) -> bool {
-        let (Some(path), Some(saved)) = (self.fname.as_deref(), self.disk_mtime) else {
+        let Some(path) = self.fname.as_deref() else {
             return false;
         };
-        file_mtime(path).is_some_and(|cur| cur != saved)
+        file_mtime(path) != self.disk_mtime
     }
 
     pub fn insert_char(&mut self, pt: usize, ch: char) -> (usize, isize) {
         let pt = self.clamp_boundary(pt);
         let new_len = ch.len_utf8();
-        let coalesced = if ch != '\n' && self.undo_cursor.is_none() {
+        let coalesced = if self.modified && ch != '\n' && self.undo_cursor.is_none() {
             if let Some(top) = self.undo_ring.last_mut() {
                 if let UndoKind::Insert {
                     ref mut len,
@@ -502,5 +507,36 @@ mod tests {
 
         let _ = fs::remove_file(&path);
         let _ = fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn failed_io_preserves_buffer_and_detects_external_creation() {
+        let path = std::env::temp_dir().join(format!("vmacs_io_{}", std::process::id()));
+        let name = path.to_str().unwrap();
+        let mut buf = Buffer::new(1, name.into(), Some(name.into()));
+        buf.insert_char(0, 'é');
+        fs::write(&path, [0xff]).unwrap();
+        assert!(buf.changed_on_disk());
+        assert_eq!(buf.load_file(name).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert!(buf.save_file(path.parent().unwrap().to_str().unwrap()).is_err());
+        assert_eq!(buf.text, "é");
+        assert!(buf.modified);
+        assert_eq!(fs::read(&path).unwrap(), [0xff]);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn undo_stops_at_save_boundary() {
+        let path = std::env::temp_dir().join(format!("vmacs_save_{}", std::process::id()));
+        let name = path.to_str().unwrap();
+        let mut buf = Buffer::new(1, name.into(), Some(name.into()));
+        buf.insert_char(0, 'a');
+        buf.save_file(name).unwrap();
+        buf.insert_char(1, 'b');
+        buf.undo(2).unwrap();
+        assert_eq!(buf.text, "a\n");
+        assert!(!buf.modified);
+        fs::remove_file(path).unwrap();
+        assert!(buf.changed_on_disk());
     }
 }
