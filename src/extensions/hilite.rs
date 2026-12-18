@@ -32,8 +32,8 @@ impl TabConfig {
                 hard_tab: true,
             },
             "md" | "markdown" | "yaml" | "yml" | "json" | "html" | "htm" | "xhtml" | "xml"
-            | "svg" | "css" | "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "rb" | "tex" | "ltx"
-            | "typ" => Self {
+            | "svg" | "css" | "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "rb" | "tex"
+            | "ltx" | "typ" => Self {
                 width: 2,
                 hard_tab: false,
             },
@@ -235,9 +235,7 @@ fn highlight_markdown_line(line: &str, mut out: Option<&mut [Token]>, state: &mu
     let Some(out) = out else { return };
     if trimmed.starts_with('#') {
         let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
-        if (1..=6).contains(&hashes)
-            && trimmed.as_bytes().get(hashes).is_none_or(|&b| b == b' ')
-        {
+        if (1..=6).contains(&hashes) && trimmed.as_bytes().get(hashes).is_none_or(|&b| b == b' ') {
             out.fill(Token::Heading);
             let indent = line.len() - trimmed.len();
             let body_start = indent + hashes + usize::from(trimmed.len() > hashes);
@@ -289,19 +287,24 @@ fn highlight_markdown_line(line: &str, mut out: Option<&mut [Token]>, state: &mu
     // Inline code spans: `...`
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'`' {
-            if let Some(close_rel) = bytes[i + 1..].iter().position(|&b| b == b'`') {
-                let end = i + 1 + close_rel + 1;
-                out[i..end].fill(Token::Code);
-                i = end;
-                continue;
-            }
+        if bytes[i] == b'`'
+            && let Some(close_rel) = bytes[i + 1..].iter().position(|&b| b == b'`')
+        {
+            let end = i + 1 + close_rel + 1;
+            out[i..end].fill(Token::Code);
+            i = end;
+            continue;
         }
         i += 1;
     }
 }
 
-fn highlight_code_line(line: &str, mut out: Option<&mut [Token]>, state: &mut usize, is_rust: bool) {
+fn highlight_code_line(
+    line: &str,
+    mut out: Option<&mut [Token]>,
+    state: &mut usize,
+    is_rust: bool,
+) {
     let bytes = line.as_bytes();
     let len = bytes.len();
     let mut i = 0;
@@ -366,7 +369,9 @@ fn highlight_code_line(line: &str, mut out: Option<&mut [Token]>, state: &mut us
                 continue;
             }
             // In Rust, lifetimes/labels like 'a or 'outer
-            if is_rust && i + 1 < len && (bytes[i + 1].is_ascii_alphabetic() || bytes[i + 1] == b'_')
+            if is_rust
+                && i + 1 < len
+                && (bytes[i + 1].is_ascii_alphabetic() || bytes[i + 1] == b'_')
             {
                 let start = i;
                 i += 2;
@@ -550,7 +555,8 @@ fn is_code_keyword(w: &str, is_rust: bool) -> bool {
     } else {
         matches!(
             w,
-            "auto" | "break"
+            "auto"
+                | "break"
                 | "case"
                 | "char"
                 | "class"
@@ -615,7 +621,8 @@ fn is_code_keyword(w: &str, is_rust: bool) -> bool {
 fn is_script_keyword(w: &str) -> bool {
     matches!(
         w,
-        "and" | "as"
+        "and"
+            | "as"
             | "assert"
             | "async"
             | "await"
@@ -1064,26 +1071,33 @@ mod tests {
 
     #[test]
     fn typst_urls_and_escapes_do_not_trigger_line_comments() {
-        let doc = "See https://roars.dev#top and (http://example.com) #strong[hi] // note\n\\// literal";
+        let doc =
+            "See https://roars.dev#top and (http://example.com) #strong[hi] // note\n\\// literal";
         let toks = highlight_slice(Lang::Typst, doc, 0, doc.len());
 
         let url = doc.find("https://roars.dev#top").unwrap();
-        assert!(toks[url..url + "https://roars.dev#top".len()]
-            .iter()
-            .all(|&t| t == Token::Default));
+        assert!(
+            toks[url..url + "https://roars.dev#top".len()]
+                .iter()
+                .all(|&t| t == Token::Default)
+        );
 
         let http_url = doc.find("http://example.com").unwrap();
-        assert!(toks[http_url..http_url + "http://example.com".len()]
-            .iter()
-            .all(|&t| t == Token::Default));
+        assert!(
+            toks[http_url..http_url + "http://example.com".len()]
+                .iter()
+                .all(|&t| t == Token::Default)
+        );
 
         let kw = doc.find("#strong").unwrap();
         assert_eq!(toks[kw], Token::Keyword);
 
         let comment = doc.find("// note").unwrap();
-        assert!(toks[comment..comment + "// note".len()]
-            .iter()
-            .all(|&t| t == Token::Comment));
+        assert!(
+            toks[comment..comment + "// note".len()]
+                .iter()
+                .all(|&t| t == Token::Comment)
+        );
 
         let esc = doc.find("\\// literal").unwrap();
         assert!(toks[esc..].iter().all(|&t| t == Token::Default));
@@ -1113,25 +1127,35 @@ mod tests {
 
         // Non-citations remain unaffected
         let email = doc.find("a@b.com").unwrap();
-        assert!(toks[email..email + "a@b.com".len()]
-            .iter()
-            .all(|&t| t == Token::Default));
+        assert!(
+            toks[email..email + "a@b.com".len()]
+                .iter()
+                .all(|&t| t == Token::Default)
+        );
         let esc = doc.find("\\@esc").unwrap();
-        assert!(toks[esc..esc + "\\@esc".len()]
-            .iter()
-            .all(|&t| t == Token::Default));
+        assert!(
+            toks[esc..esc + "\\@esc".len()]
+                .iter()
+                .all(|&t| t == Token::Default)
+        );
         let str_lit = doc.find("\"@str\"").unwrap();
-        assert!(toks[str_lit..str_lit + "\"@str\"".len()]
-            .iter()
-            .all(|&t| t == Token::String));
+        assert!(
+            toks[str_lit..str_lit + "\"@str\"".len()]
+                .iter()
+                .all(|&t| t == Token::String)
+        );
         let code = doc.find("`@code`").unwrap();
-        assert!(toks[code..code + "`@code`".len()]
-            .iter()
-            .all(|&t| t == Token::Code));
+        assert!(
+            toks[code..code + "`@code`".len()]
+                .iter()
+                .all(|&t| t == Token::Code)
+        );
         let cmt = doc.find("// @cmt").unwrap();
-        assert!(toks[cmt..cmt + "// @cmt".len()]
-            .iter()
-            .all(|&t| t == Token::Comment));
+        assert!(
+            toks[cmt..cmt + "// @cmt".len()]
+                .iter()
+                .all(|&t| t == Token::Comment)
+        );
     }
 
     #[test]
@@ -1166,13 +1190,17 @@ mod tests {
         let py_open = doc.find("```python").unwrap();
         assert_eq!(toks[py_open], Token::Code);
         let def_f = doc.find("def f():").unwrap();
-        assert!(toks[def_f..def_f + "def f():".len()]
-            .iter()
-            .all(|&t| t == Token::Code));
+        assert!(
+            toks[def_f..def_f + "def f():".len()]
+                .iter()
+                .all(|&t| t == Token::Code)
+        );
         let cap1 = doc.find("caption: [Inline open]").unwrap();
-        assert!(toks[cap1..cap1 + "caption: [Inline open]".len()]
-            .iter()
-            .all(|&t| t == Token::Default));
+        assert!(
+            toks[cap1..cap1 + "caption: [Inline open]".len()]
+                .iter()
+                .all(|&t| t == Token::Default)
+        );
 
         // Normal Typst highlighting resumes after the figure
         let after = doc.find("Normal text").unwrap();
@@ -1184,9 +1212,11 @@ mod tests {
 
         // Single-line ```python x = 1``` does not leak fence state
         let oneline = doc.find("```python x = 1```").unwrap();
-        assert!(toks[oneline..oneline + "```python x = 1```".len()]
-            .iter()
-            .all(|&t| t == Token::Code));
+        assert!(
+            toks[oneline..oneline + "```python x = 1```".len()]
+                .iter()
+                .all(|&t| t == Token::Code)
+        );
         assert_eq!(toks[oneline + "```python x = 1```".len()], Token::Default);
         let emph = doc.find("#emph").unwrap();
         assert_eq!(toks[emph], Token::Keyword);
@@ -1220,8 +1250,14 @@ mod tests {
         let cases: &[(Lang, &str)] = &[
             (Lang::Markdown, "# Title\n```rs\nlet x = 1;\n```\nAfter\n"),
             (Lang::Html, "<!-- multi\nline -->\n<p>hi</p>\n"),
-            (Lang::Rust, "let s = \"/*\";\n/* multi\nline */\nfn main() {}\n"),
-            (Lang::CLike, "char c = '/'; /* block\ncomment */\nint x = 1;\n"),
+            (
+                Lang::Rust,
+                "let s = \"/*\";\n/* multi\nline */\nfn main() {}\n",
+            ),
+            (
+                Lang::CLike,
+                "char c = '/'; /* block\ncomment */\nint x = 1;\n",
+            ),
         ];
         for &(lang, doc) in cases {
             let full = highlight_slice(lang, doc, 0, doc.len());

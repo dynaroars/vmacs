@@ -6,6 +6,7 @@ description = "Minimalist, terminal-only Emacs variant in Rust (derived from Att
 
 [dependencies]
 libc = "0.2"
+serde_json = "1"
 
 [profile.release]
 opt-level = "z"

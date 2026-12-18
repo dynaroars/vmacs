@@ -140,12 +140,11 @@ impl DocRunner {
             let reader = BufReader::new(stream);
             for line in reader.lines().map_while(Result::ok) {
                 let mut parts = line.splitn(3, '\t');
-                if parts.next() == Some("GOTO") {
-                    if let (Some(l_s), Some(f_s)) = (parts.next(), parts.next()) {
-                        if let Ok(l) = l_s.parse::<usize>() {
-                            latest = Some((PathBuf::from(f_s), l));
-                        }
-                    }
+                if parts.next() == Some("GOTO")
+                    && let (Some(l_s), Some(f_s)) = (parts.next(), parts.next())
+                    && let Ok(l) = l_s.parse::<usize>()
+                {
+                    latest = Some((PathBuf::from(f_s), l));
                 }
             }
         }
@@ -168,12 +167,7 @@ impl DocRunner {
 
         match kind {
             DocKind::LaTeX => {
-                if pdf_fresh
-                    && self
-                        .last_good_root
-                        .as_deref()
-                        .is_none_or(|r| r == root)
-                {
+                if pdf_fresh && self.last_good_root.as_deref().is_none_or(|r| r == root) {
                     "View"
                 } else {
                     "LaTeX"
@@ -206,7 +200,12 @@ impl DocRunner {
         }
     }
 
-    pub fn start_build(&mut self, kind: DocKind, root: PathBuf, action: &str) -> Result<String, String> {
+    pub fn start_build(
+        &mut self,
+        kind: DocKind,
+        root: PathBuf,
+        action: &str,
+    ) -> Result<String, String> {
         if self.building {
             return Err("A build is already running...".to_string());
         }
@@ -227,59 +226,60 @@ impl DocRunner {
             .ok_or_else(|| "Invalid filename".to_string())?
             .to_string();
 
-        let (prog, args, label): (String, Vec<String>, String) = match action.to_ascii_lowercase().as_str() {
-            "latex" => {
-                if let Ok(custom) = env::var("VMACS_LATEX_CMD") {
-                    let custom = custom.trim().to_string();
-                    if !custom.is_empty() {
-                        (
-                            custom.clone(),
-                            vec![
-                                "-interaction=nonstopmode".into(),
-                                "-file-line-error".into(),
-                                file_name,
-                            ],
-                            custom,
-                        )
+        let (prog, args, label): (String, Vec<String>, String) =
+            match action.to_ascii_lowercase().as_str() {
+                "latex" => {
+                    if let Ok(custom) = env::var("VMACS_LATEX_CMD") {
+                        let custom = custom.trim().to_string();
+                        if !custom.is_empty() {
+                            (
+                                custom.clone(),
+                                vec![
+                                    "-interaction=nonstopmode".into(),
+                                    "-file-line-error".into(),
+                                    file_name,
+                                ],
+                                custom,
+                            )
+                        } else {
+                            default_latex_cmd(file_name)
+                        }
                     } else {
                         default_latex_cmd(file_name)
                     }
-                } else {
-                    default_latex_cmd(file_name)
                 }
-            }
-            "latexmk" => (
-                "latexmk".into(),
-                vec![
-                    "-pdf".into(),
-                    "-synctex=1".into(),
-                    "-interaction=nonstopmode".into(),
-                    "-file-line-error".into(),
-                    file_name,
-                ],
-                "latexmk".into(),
-            ),
-            "pdflatex" | "xelatex" | "lualatex" => {
-                let bin = action.to_ascii_lowercase();
-                (
-                    bin.clone(),
+                "latexmk" => (
+                    "latexmk".into(),
                     vec![
+                        "-pdf".into(),
                         "-synctex=1".into(),
                         "-interaction=nonstopmode".into(),
                         "-file-line-error".into(),
                         file_name,
                     ],
-                    bin,
-                )
-            }
-            "bibtex" => ("bibtex".into(), vec![stem], "bibtex".into()),
-            "typst" | "compile" => (
-                "typst".into(),
-                vec!["compile".into(), file_name],
-                "typst compile".into(),
-            ),
-            other => return Err(format!("Unknown command: {}", other)),
-        };
+                    "latexmk".into(),
+                ),
+                "pdflatex" | "xelatex" | "lualatex" => {
+                    let bin = action.to_ascii_lowercase();
+                    (
+                        bin.clone(),
+                        vec![
+                            "-synctex=1".into(),
+                            "-interaction=nonstopmode".into(),
+                            "-file-line-error".into(),
+                            file_name,
+                        ],
+                        bin,
+                    )
+                }
+                "bibtex" => ("bibtex".into(), vec![stem], "bibtex".into()),
+                "typst" | "compile" => (
+                    "typst".into(),
+                    vec!["compile".into(), file_name],
+                    "typst compile".into(),
+                ),
+                other => return Err(format!("Unknown command: {}", other)),
+            };
 
         self.building = true;
         self.last_kind = Some(kind);
@@ -307,10 +307,7 @@ impl DocRunner {
                     }
                     (out.status.success(), combined)
                 }
-                Err(e) => (
-                    false,
-                    format!("Failed to execute `{}`: {}\n", prog, e),
-                ),
+                Err(e) => (false, format!("Failed to execute `{}`: {}\n", prog, e)),
             };
 
             let _ = tx.send(DocEvent::BuildDone {
@@ -451,10 +448,7 @@ impl DocRunner {
                         }
                         self.last_good_root = Some(root);
                         self.last_good_time = Some(SystemTime::now());
-                        msg = Some(format!(
-                            "{} finished — C-c C-c to view PDF",
-                            cmd_label
-                        ));
+                        msg = Some(format!("{} finished — C-c C-c to view PDF", cmd_label));
                     } else {
                         let summary = first_error_line(&self.last_output);
                         msg = Some(match summary {
@@ -521,14 +515,14 @@ pub fn resolve_root(file_path: &str, text: &str, kind: DocKind) -> PathBuf {
                 if let Some(rest) = trimmed.strip_prefix('%') {
                     let rest = rest.trim_start();
                     let lower = rest.to_ascii_lowercase();
-                    if lower.starts_with("!tex") {
-                        if let Some(eq) = rest.find('=') {
-                            let lhs = rest[4..eq].trim().to_ascii_lowercase();
-                            if lhs == "root" {
-                                let target = rest[eq + 1..].trim();
-                                if !target.is_empty() {
-                                    return parent.join(target);
-                                }
+                    if lower.starts_with("!tex")
+                        && let Some(eq) = rest.find('=')
+                    {
+                        let lhs = rest[4..eq].trim().to_ascii_lowercase();
+                        if lhs == "root" {
+                            let target = rest[eq + 1..].trim();
+                            if !target.is_empty() {
+                                return parent.join(target);
                             }
                         }
                     }
@@ -539,16 +533,16 @@ pub fn resolve_root(file_path: &str, text: &str, kind: DocKind) -> PathBuf {
                 let trimmed = line.trim();
                 if let Some(idx) = trimmed.find("TeX-master:") {
                     let after = trimmed[idx + "TeX-master:".len()..].trim();
-                    if let Some(quoted) = after.strip_prefix('"') {
-                        if let Some(end) = quoted.find('"') {
-                            let name = &quoted[..end];
-                            if !name.is_empty() {
-                                let mut p = parent.join(name);
-                                if p.extension().is_none() {
-                                    p.set_extension("tex");
-                                }
-                                return p;
+                    if let Some(quoted) = after.strip_prefix('"')
+                        && let Some(end) = quoted.find('"')
+                    {
+                        let name = &quoted[..end];
+                        if !name.is_empty() {
+                            let mut p = parent.join(name);
+                            if p.extension().is_none() {
+                                p.set_extension("tex");
                             }
+                            return p;
                         }
                     }
                 }
@@ -560,14 +554,14 @@ pub fn resolve_root(file_path: &str, text: &str, kind: DocKind) -> PathBuf {
                 if let Some(rest) = trimmed.strip_prefix("//") {
                     let rest = rest.trim_start();
                     let lower = rest.to_ascii_lowercase();
-                    if lower.starts_with("!typst") {
-                        if let Some(eq) = rest.find('=') {
-                            let lhs = rest[6..eq].trim().to_ascii_lowercase();
-                            if lhs == "root" {
-                                let target = rest[eq + 1..].trim();
-                                if !target.is_empty() {
-                                    return parent.join(target);
-                                }
+                    if lower.starts_with("!typst")
+                        && let Some(eq) = rest.find('=')
+                    {
+                        let lhs = rest[6..eq].trim().to_ascii_lowercase();
+                        if lhs == "root" {
+                            let target = rest[eq + 1..].trim();
+                            if !target.is_empty() {
+                                return parent.join(target);
                             }
                         }
                     }
@@ -598,10 +592,7 @@ fn default_pdf_viewer() -> String {
 }
 
 fn is_vue_viewer(viewer: &str) -> bool {
-    Path::new(viewer)
-        .file_name()
-        .and_then(|n| n.to_str())
-        == Some("vue")
+    Path::new(viewer).file_name().and_then(|n| n.to_str()) == Some("vue")
 }
 
 /// Opens the generated PDF in a detached viewer so it never blocks or pollutes the terminal.
@@ -613,10 +604,7 @@ pub fn open_pdf(
 ) -> Result<String, String> {
     let pdf = root.with_extension("pdf");
     if !pdf.exists() {
-        return Err(format!(
-            "PDF not found: {} (compile first)",
-            pdf.display()
-        ));
+        return Err(format!("PDF not found: {} (compile first)", pdf.display()));
     }
 
     let viewer = default_pdf_viewer();
@@ -804,35 +792,36 @@ impl crate::editor::Editor {
             changed = true;
         }
         // If a LaTeX build succeeded while vue is linked, forward-sync automatically.
-        if let Some(root) = built_latex_root {
-            if self.doc.has_sync_sock() && is_vue_viewer(&default_pdf_viewer()) {
-                let target = self.current_sync_target();
-                let sock = self.doc.ensure_sync_sock();
-                let _ = open_pdf(
-                    &root,
-                    target.as_ref().map(|(p, l)| (p.as_path(), *l)),
-                    sock.as_deref(),
-                );
-            }
+        if let Some(root) = built_latex_root
+            && self.doc.has_sync_sock()
+            && is_vue_viewer(&default_pdf_viewer())
+        {
+            let target = self.current_sync_target();
+            let sock = self.doc.ensure_sync_sock();
+            let _ = open_pdf(
+                &root,
+                target.as_ref().map(|(p, l)| (p.as_path(), *l)),
+                sock.as_deref(),
+            );
         }
         // Handle inverse-search jumps sent from vue (Ctrl+Click).
-        if let Some((file, line)) = self.doc.poll_inverse_sync() {
-            if let Some(path_str) = file.to_str() {
-                if !self.open_file(path_str) {
-                    return true;
-                }
-                let id = self.cur_buf_id();
-                if let Some(pt) = self.buf(id).line_to_point(line) {
-                    self.windows[self.cur_win].point = pt;
-                    self.windows[self.cur_win].reframe = true;
-                }
-                let fname = file
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| path_str.to_string());
-                self.set_msg(format!("SyncTeX -> {}:{}", fname, line));
-                changed = true;
+        if let Some((file, line)) = self.doc.poll_inverse_sync()
+            && let Some(path_str) = file.to_str()
+        {
+            if !self.open_file(path_str) {
+                return true;
             }
+            let id = self.cur_buf_id();
+            if let Some(pt) = self.buf(id).line_to_point(line) {
+                self.windows[self.cur_win].point = pt;
+                self.windows[self.cur_win].reframe = true;
+            }
+            let fname = file
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path_str.to_string());
+            self.set_msg(format!("SyncTeX -> {}:{}", fname, line));
+            changed = true;
         }
         changed
     }

@@ -1,7 +1,10 @@
 # Project Instructions (`vmacs`)
 
 ## Core Principles
-- **Standard library first:** Keep dependencies minimal (`libc` only in `Cargo.toml`). Never add external crates unless explicitly requested.
+- **Minimize both maintained code and dependencies.**
+  Start with the standard library and `libc`.
+  Use an established, well-maintained crate when it substantially simplifies the code or handles a difficult problem more reliably.
+  Weigh that benefit against the crate's dependencies, integration work, and ongoing maintenance.
 - **Lean, clean code:** Prefer small, direct, readable implementations over heavy abstractions, frameworks, or feature creep. Optimize for code simplicity and low maintenance burden rather than binary size.
 - **Pragmatic Emacs feel:** Match standard Emacs keybindings and muscle memory where it is simple and clean, but skip heavy Emacs subsystems (no Lisp, no backup `~` or `.#` lockfiles, no full AST/LSP engines).
 - **Before adding features:** Ask whether the complexity is worth the value; prefer trimming or simplifying existing code over layering on more state.

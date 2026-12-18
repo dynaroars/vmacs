@@ -49,10 +49,10 @@ fn read_list(store: &Path) -> Vec<String> {
 }
 
 fn write_list(store: &Path, items: &[String]) {
-    if let Some(parent) = store.parent() {
-        if fs::create_dir_all(parent).is_err() {
-            return;
-        }
+    if let Some(parent) = store.parent()
+        && fs::create_dir_all(parent).is_err()
+    {
+        return;
     }
     let mut data = String::new();
     for item in items.iter().take(MAX_RECENT) {
@@ -112,12 +112,12 @@ fn read_places(store: &Path) -> Vec<(String, usize)> {
     };
     let mut out = Vec::new();
     for line in content.lines() {
-        if let Some((pt_str, path)) = line.split_once('\t') {
-            if let Ok(pt) = pt_str.trim().parse::<usize>() {
-                let path = path.trim();
-                if !path.is_empty() && !out.iter().any(|(p, _)| p == path) {
-                    out.push((path.to_string(), pt));
-                }
+        if let Some((pt_str, path)) = line.split_once('\t')
+            && let Ok(pt) = pt_str.trim().parse::<usize>()
+        {
+            let path = path.trim();
+            if !path.is_empty() && !out.iter().any(|(p, _)| p == path) {
+                out.push((path.to_string(), pt));
             }
         }
     }
@@ -129,10 +129,10 @@ fn save_place_in(store: &Path, abs_path: &str, point: usize) {
     places.retain(|(p, _)| p != abs_path);
     places.insert(0, (abs_path.to_string(), point));
     places.truncate(MAX_PLACES);
-    if let Some(parent) = store.parent() {
-        if fs::create_dir_all(parent).is_err() {
-            return;
-        }
+    if let Some(parent) = store.parent()
+        && fs::create_dir_all(parent).is_err()
+    {
+        return;
     }
     let mut data = String::new();
     for (p, pt) in &places {
@@ -165,12 +165,12 @@ pub fn load_place(path: &str) -> Option<usize> {
 }
 
 pub fn display_path(path: &str) -> String {
-    if let Ok(home) = env::var("HOME") {
-        if !home.is_empty() {
-            let prefix = format!("{}/", home.trim_end_matches('/'));
-            if let Some(rest) = path.strip_prefix(&prefix) {
-                return format!("~/{}", rest);
-            }
+    if let Ok(home) = env::var("HOME")
+        && !home.is_empty()
+    {
+        let prefix = format!("{}/", home.trim_end_matches('/'));
+        if let Some(rest) = path.strip_prefix(&prefix) {
+            return format!("~/{}", rest);
         }
     }
     path.to_string()

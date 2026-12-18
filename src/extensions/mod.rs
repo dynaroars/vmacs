@@ -10,10 +10,10 @@ pub mod todo;
 pub mod update;
 
 pub(crate) fn state_path(name: &str) -> Option<PathBuf> {
-    if let Ok(xdg) = env::var("XDG_STATE_HOME") {
-        if !xdg.is_empty() {
-            return Some(PathBuf::from(xdg).join("vmacs").join(name));
-        }
+    if let Ok(xdg) = env::var("XDG_STATE_HOME")
+        && !xdg.is_empty()
+    {
+        return Some(PathBuf::from(xdg).join("vmacs").join(name));
     }
     let home = env::var("HOME").ok()?;
     if home.is_empty() {

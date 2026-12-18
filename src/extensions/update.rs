@@ -63,7 +63,14 @@ fn check_and_update() -> Option<String> {
         REPO
     );
     let out = Command::new("curl")
-        .args(["-fsSL", "--max-time", "4", "-H", "User-Agent: vmacs", &commit_url])
+        .args([
+            "-fsSL",
+            "--max-time",
+            "4",
+            "-H",
+            "User-Agent: vmacs",
+            &commit_url,
+        ])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -134,10 +141,7 @@ fn is_valid_binary(path: &Path) -> bool {
     // ELF (\x7fELF) or Mach-O (64-bit / universal)
     matches!(
         &bytes[..4],
-        b"\x7fELF"
-            | [0xcf, 0xfa, 0xed, 0xfe]
-            | [0xfe, 0xed, 0xfa, 0xcf]
-            | [0xca, 0xfe, 0xba, 0xbe]
+        b"\x7fELF" | [0xcf, 0xfa, 0xed, 0xfe] | [0xfe, 0xed, 0xfa, 0xcf] | [0xca, 0xfe, 0xba, 0xbe]
     )
 }
 

@@ -4,6 +4,8 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use serde_json::{Value, json};
+
 use crate::buffer::Buffer;
 
 const DEBOUNCE_MS: u64 = 350;
@@ -19,21 +21,21 @@ enum Provider {
 impl Provider {
     fn detect() -> Self {
         let model_override = env::var("VMACS_AI_MODEL").ok().filter(|s| !s.is_empty());
-        if let Ok(key) = env::var("GEMINI_API_KEY") {
-            if !key.is_empty() {
-                return Provider::Gemini {
-                    key,
-                    model: model_override,
-                };
-            }
+        if let Ok(key) = env::var("GEMINI_API_KEY")
+            && !key.is_empty()
+        {
+            return Provider::Gemini {
+                key,
+                model: model_override,
+            };
         }
-        if let Ok(key) = env::var("OPENAI_API_KEY") {
-            if !key.is_empty() {
-                return Provider::OpenAI {
-                    key,
-                    model: model_override.unwrap_or_else(|| "gpt-4o-mini".to_string()),
-                };
-            }
+        if let Ok(key) = env::var("OPENAI_API_KEY")
+            && !key.is_empty()
+        {
+            return Provider::OpenAI {
+                key,
+                model: model_override.unwrap_or_else(|| "gpt-4o-mini".to_string()),
+            };
         }
         Provider::None
     }
@@ -192,11 +194,11 @@ impl AiAssistant {
     }
 
     pub fn poll(&mut self) -> bool {
-        if let Some(p) = self.pending.as_ref() {
-            if Instant::now() >= p.ready_at {
-                let p = self.pending.take().unwrap();
-                self.spawn_ai(p);
-            }
+        if let Some(p) = self.pending.as_ref()
+            && Instant::now() >= p.ready_at
+        {
+            let p = self.pending.take().unwrap();
+            self.spawn_ai(p);
         }
         if let Some(rx) = &self.rx {
             match rx.try_recv() {
@@ -247,10 +249,10 @@ impl AiAssistant {
     }
 }
 
-fn curl_post(url: &str, timeout: &str, auth_hdr: &str, body: &str) -> Option<String> {
+fn curl_post(url: &str, timeout: &str, auth_hdr: &str, body: Value) -> Option<Value> {
     let out = Command::new("curl")
         .args([
-            "-sS",
+            "-fsS",
             "--max-time",
             timeout,
             "-H",
@@ -258,7 +260,7 @@ fn curl_post(url: &str, timeout: &str, auth_hdr: &str, body: &str) -> Option<Str
             "-H",
             "Content-Type: application/json",
             "-d",
-            body,
+            &body.to_string(),
             url,
         ])
         .stdin(Stdio::null())
@@ -268,7 +270,7 @@ fn curl_post(url: &str, timeout: &str, auth_hdr: &str, body: &str) -> Option<Str
     if !out.status.success() {
         return None;
     }
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    serde_json::from_slice(&out.stdout).ok()
 }
 
 fn build_prompt(filename: &str, prefix: &str, suffix: &str, rejected: &[String]) -> String {
@@ -296,39 +298,48 @@ fn build_prompt(filename: &str, prefix: &str, suffix: &str, rejected: &[String])
 }
 
 fn call_gemini(key: &str, model: &str, prompt: &str, temperature: f32) -> Option<String> {
-    let thinking = if model == GEMINI_DEFAULT_MODEL {
-        r#","thinkingConfig":{"thinkingLevel":"MINIMAL"}"#
-    } else {
-        ""
-    };
-    let body = format!(
-        r#"{{"contents":[{{"parts":[{{"text":"{}"}}]}}],"generationConfig":{{"maxOutputTokens":64,"temperature":{:.1}{}}}}}"#,
-        json_escape(prompt),
-        temperature,
-        thinking
-    );
-    let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
-        model
-    );
-    let resp = curl_post(&url, "10", &format!("x-goog-api-key: {}", key), &body)?;
-    extract_json_string_field(&resp, "\"text\"")
+    let mut config = json!({"maxOutputTokens": 64, "temperature": temperature});
+    if model == GEMINI_DEFAULT_MODEL {
+        config["thinkingConfig"] = json!({"thinkingLevel": "MINIMAL"});
+    }
+    let body = json!({
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": config,
+    });
+    let url =
+        format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent");
+    let resp = curl_post(&url, "10", &format!("x-goog-api-key: {key}"), body)?;
+    gemini_text(&resp)
+}
+
+fn gemini_text(resp: &Value) -> Option<String> {
+    let parts = resp["candidates"][0]["content"]["parts"].as_array()?;
+    let text: String = parts
+        .iter()
+        .filter(|part| part["thought"] != true)
+        .filter_map(|part| part["text"].as_str())
+        .collect();
+    (!text.is_empty()).then_some(text)
 }
 
 fn call_openai(key: &str, model: &str, prompt: &str, temperature: f32) -> Option<String> {
-    let body = format!(
-        r#"{{"model":"{}","max_tokens":64,"temperature":{:.1},"messages":[{{"role":"user","content":"{}"}}]}}"#,
-        json_escape(model),
-        temperature,
-        json_escape(prompt)
-    );
+    let body = json!({
+        "model": model, "max_tokens": 64, "temperature": temperature,
+        "messages": [{"role":"user", "content":prompt}],
+    });
     let resp = curl_post(
         "https://api.openai.com/v1/chat/completions",
         "4",
-        &format!("Authorization: Bearer {}", key),
-        &body,
+        &format!("Authorization: Bearer {key}"),
+        body,
     )?;
-    extract_json_string_field(&resp, "\"content\"")
+    openai_text(&resp)
+}
+
+fn openai_text(resp: &Value) -> Option<String> {
+    resp["choices"][0]["message"]["content"]
+        .as_str()
+        .map(str::to_owned)
 }
 
 fn clean_completion(s: &str, prefix: &str) -> String {
@@ -343,66 +354,41 @@ fn clean_completion(s: &str, prefix: &str) -> String {
     }
     let mut line = t.split('\n').find(|l| !l.trim().is_empty()).unwrap_or("");
     let cur_line = prefix.rsplit('\n').next().unwrap_or("");
-    if !cur_line.is_empty() && cur_line.chars().all(|c| c == ' ' || c == '\t') {
-        if let Some(stripped) = line.strip_prefix(cur_line) {
-            line = stripped;
-        }
+    if !cur_line.is_empty()
+        && cur_line.chars().all(|c| c == ' ' || c == '\t')
+        && let Some(stripped) = line.strip_prefix(cur_line)
+    {
+        line = stripped;
     }
     line.to_string()
 }
 
-fn json_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 16);
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                out.push_str(&format!("\\u{:04x}", c as u32));
-            }
-            c => out.push(c),
-        }
-    }
-    out
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn extract_json_string_field(json: &str, key: &str) -> Option<String> {
-    let pos = json.find(key)? + key.len();
-    let rest = &json[pos..];
-    let colon = rest.find(':')?;
-    let after_colon = rest[colon + 1..].trim_start();
-    let content = after_colon.strip_prefix('"')?;
-
-    let mut out = String::new();
-    let mut chars = content.chars();
-    while let Some(c) = chars.next() {
-        if c == '"' {
-            return Some(out);
-        }
-        if c == '\\' {
-            match chars.next()? {
-                '"' => out.push('"'),
-                '\\' => out.push('\\'),
-                '/' => out.push('/'),
-                'n' => out.push('\n'),
-                'r' => out.push('\r'),
-                't' => out.push('\t'),
-                'u' => {
-                    let hex: String = chars.by_ref().take(4).collect();
-                    if let Ok(code) = u32::from_str_radix(&hex, 16) {
-                        if let Some(uc) = char::from_u32(code) {
-                            out.push(uc);
-                        }
-                    }
-                }
-                other => out.push(other),
-            }
-        } else {
-            out.push(c);
-        }
+    #[test]
+    fn extracts_only_completion_text() {
+        let response = json!({"text":"unrelated","candidates":[{"content":{"parts":[
+            {"thought":true,"text":"ignore"}, {"text":"điện "}, {"text":"thoại"}
+        ]}}]});
+        assert_eq!(gemini_text(&response).as_deref(), Some("điện thoại"));
+        let response: Value = serde_json::from_str(
+            r#"{"content":"unrelated","choices":[{"message":{"content":"\"\ud83d\ude00\"\n"}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(openai_text(&response).as_deref(), Some("\"😀\"\n"));
     }
-    None
+
+    #[test]
+    fn missing_completion_is_ignored() {
+        let error = json!({"error":{"text":"no", "content":"no"}});
+        assert_eq!(openai_text(&error), None);
+        assert_eq!(gemini_text(&error), None);
+        assert_eq!(gemini_text(&json!({"candidates":[]})), None);
+        assert_eq!(
+            openai_text(&json!({"choices":[{"message":{"content":null}}]})),
+            None
+        );
+    }
 }

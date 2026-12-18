@@ -101,14 +101,14 @@ impl Editor {
                 self.render(None);
                 need_render = false;
             }
-            let timeout =
-                if self.ai.is_active() || self.updater.is_active() || self.doc.is_active() {
-                    50
-                } else if self.buffers.iter().any(|b| b.fname.is_some()) {
-                    500
-                } else {
-                    -1
-                };
+            let timeout = if self.ai.is_active() || self.updater.is_active() || self.doc.is_active()
+            {
+                50
+            } else if self.buffers.iter().any(|b| b.fname.is_some()) {
+                500
+            } else {
+                -1
+            };
             let Some(key) = read_key_timeout(&self.term, timeout) else {
                 break;
             };
@@ -642,15 +642,15 @@ impl Editor {
     }
 
     fn goto_line(&mut self) {
-        if let Some(input) = self.prompt_input("Goto line: ", "") {
-            if let Ok(line) = input.trim().parse::<usize>() {
-                let id = self.cur_buf_id();
-                if let Some(pt) = self.buf(id).line_to_point(line) {
-                    self.windows[self.cur_win].point = pt;
-                    self.set_msg(format!("Line {}", line));
-                } else {
-                    self.set_msg(format!("Line {}, not found", line));
-                }
+        if let Some(input) = self.prompt_input("Goto line: ", "")
+            && let Ok(line) = input.trim().parse::<usize>()
+        {
+            let id = self.cur_buf_id();
+            if let Some(pt) = self.buf(id).line_to_point(line) {
+                self.windows[self.cur_win].point = pt;
+                self.set_msg(format!("Line {}", line));
+            } else {
+                self.set_msg(format!("Line {}, not found", line));
             }
         }
     }
@@ -720,10 +720,7 @@ impl Editor {
                 .take_while(|&c| c == ' ' || c == '\t')
                 .collect();
             let trimmed = before.trim_end();
-            let extra = if matches!(
-                trimmed.as_bytes().last(),
-                Some(b'{' | b'[' | b'(' | b':')
-            ) {
+            let extra = if matches!(trimmed.as_bytes().last(), Some(b'{' | b'[' | b'(' | b':')) {
                 if cfg.hard_tab {
                     "\t".to_string()
                 } else {
@@ -745,12 +742,12 @@ impl Editor {
     }
 
     fn handle_tab(&mut self) {
-        if let Some(mark) = self.windows[self.cur_win].mark {
-            if mark != self.windows[self.cur_win].point {
-                self.ai.clear();
-                self.indent_region(true);
-                return;
-            }
+        if let Some(mark) = self.windows[self.cur_win].mark
+            && mark != self.windows[self.cur_win].point
+        {
+            self.ai.clear();
+            self.indent_region(true);
+            return;
         }
         if let Some(ghost) = self.ai.ghost.take() {
             self.ai.clear();
@@ -787,11 +784,11 @@ impl Editor {
     }
 
     fn handle_backtab(&mut self) {
-        if let Some(mark) = self.windows[self.cur_win].mark {
-            if mark != self.windows[self.cur_win].point {
-                self.indent_region(false);
-                return;
-            }
+        if let Some(mark) = self.windows[self.cur_win].mark
+            && mark != self.windows[self.cur_win].point
+        {
+            self.indent_region(false);
+            return;
         }
         let id = self.cur_buf_id();
         let pt = self.windows[self.cur_win].point;
@@ -913,7 +910,11 @@ impl Editor {
                 None => b.len(),
             };
             let slice = &b.text[block_start..block_end];
-            (block_start, block_end, toggle_comment_block(slice, prefix, suffix))
+            (
+                block_start,
+                block_end,
+                toggle_comment_block(slice, prefix, suffix),
+            )
         };
 
         if new_block == self.buf(id).text[block_start..block_end] {
@@ -939,7 +940,8 @@ impl Editor {
                     pt.saturating_sub((-delta) as usize)
                 };
                 let b = self.buf(id);
-                self.windows[self.cur_win].point = b.clamp_boundary(shifted.clamp(block_start, new_end));
+                self.windows[self.cur_win].point =
+                    b.clamp_boundary(shifted.clamp(block_start, new_end));
             }
         }
         self.adjust_other_windows(id, block_start, delta);
@@ -1616,11 +1618,9 @@ impl Editor {
         };
 
         let same_file = default.as_deref() == Some(path.as_str());
-        if !same_file {
-            if let Some(existing) = self.find_buffer_id(&path) {
-                self.switch_window_buffer(existing);
-                return;
-            }
+        if !same_file && let Some(existing) = self.find_buffer_id(&path) {
+            self.switch_window_buffer(existing);
+            return;
         }
         if self.reload_buffer(id, &path) {
             let b = self.buf_mut(id);
@@ -1791,12 +1791,7 @@ impl Editor {
         let default_id = self
             .last_buf_id
             .filter(|&id| id != cur_id && self.buffers.iter().any(|b| b.id == id))
-            .or_else(|| {
-                self.buffers
-                    .iter()
-                    .find(|b| b.id != cur_id)
-                    .map(|b| b.id)
-            })
+            .or_else(|| self.buffers.iter().find(|b| b.id != cur_id).map(|b| b.id))
             .unwrap_or(cur_id);
         let default_name = self.buf(default_id).display_name().to_string();
         let prompt = format!("Switch to buffer (default {}): ", default_name);
@@ -1851,9 +1846,7 @@ impl Editor {
             let prompt = format!("{prefix}{dir}: {query}");
             self.render(Some((&prompt, prompt.len())));
 
-            let Some(k) = read_key(&self.term) else {
-                return None;
-            };
+            let k = read_key(&self.term)?;
             match k {
                 Key::Ctrl(b's') | Key::Ctrl(b'r') => {
                     dir_forward = matches!(k, Key::Ctrl(b's'));
@@ -2082,10 +2075,10 @@ impl Editor {
     }
 
     fn quit_ask(&mut self) {
-        if self.buffers.iter().any(|b| b.modified) {
-            if !self.prompt_yesno("Modified buffers exist; really exit (y/n) ?") {
-                return;
-            }
+        if self.buffers.iter().any(|b| b.modified)
+            && !self.prompt_yesno("Modified buffers exist; really exit (y/n) ?")
+        {
+            return;
         }
         self.done = true;
     }
@@ -2544,12 +2537,11 @@ fn resolve_write_target(input: &str, current_fname: Option<&str>) -> Result<Stri
 }
 
 fn expand_tilde(path: &str) -> String {
-    if let Some(rest) = path.strip_prefix('~') {
-        if rest.is_empty() || rest.starts_with('/') {
-            if let Ok(home) = std::env::var("HOME") {
-                return format!("{}{}", home, rest);
-            }
-        }
+    if let Some(rest) = path.strip_prefix('~')
+        && (rest.is_empty() || rest.starts_with('/'))
+        && let Ok(home) = std::env::var("HOME")
+    {
+        return format!("{}{}", home, rest);
     }
     path.to_string()
 }
@@ -2598,7 +2590,8 @@ fn toggle_comment_block(slice: &str, prefix: &str, suffix: &str) -> String {
         .unwrap_or(0);
 
     let single = lines.len() == 1;
-    let mut out = String::with_capacity(slice.len() + lines.len() * (prefix.len() + suffix.len() + 2));
+    let mut out =
+        String::with_capacity(slice.len() + lines.len() * (prefix.len() + suffix.len() + 2));
 
     for (idx, line) in lines.iter().enumerate() {
         if idx > 0 {
@@ -2609,7 +2602,10 @@ fn toggle_comment_block(slice: &str, prefix: &str, suffix: &str) -> String {
                 out.push_str(line);
                 continue;
             }
-            let indent = line.bytes().take_while(|&b| b == b' ' || b == b'\t').count();
+            let indent = line
+                .bytes()
+                .take_while(|&b| b == b' ' || b == b'\t')
+                .count();
             out.push_str(&line[..indent]);
             let rest = &line[indent..];
             let mut body = rest.strip_prefix(prefix).unwrap_or(rest);
@@ -2872,10 +2868,7 @@ mod tests {
             longest_common_prefix(&["café".into(), "cafè".into()]),
             "caf"
         );
-        assert_eq!(
-            longest_common_prefix(&["abc".into(), "xyz".into()]),
-            ""
-        );
+        assert_eq!(longest_common_prefix(&["abc".into(), "xyz".into()]), "");
         assert_eq!(longest_common_prefix(&["only".into()]), "only");
     }
 
@@ -2906,25 +2899,57 @@ mod tests {
 
     #[test]
     fn overlay_find_row_forward_backward_wrap_and_smart_case() {
-        let rows: Vec<OverlayRow> = ["  ~/src/main.rs", "  ~/src/Editor.rs", "  ~/README.md", "  ~/src/editor_test.rs"]
-            .iter()
-            .map(|s| OverlayRow::plain((*s).into()))
-            .collect();
+        let rows: Vec<OverlayRow> = [
+            "  ~/src/main.rs",
+            "  ~/src/Editor.rs",
+            "  ~/README.md",
+            "  ~/src/editor_test.rs",
+        ]
+        .iter()
+        .map(|s| OverlayRow::plain((*s).into()))
+        .collect();
 
         // Smart case: lowercase matches Editor.rs and editor_test.rs
-        assert_eq!(overlay_find_row(&rows, "editor", 0, true, false), Some((1, false)));
-        assert_eq!(overlay_find_row(&rows, "editor", 1, true, false), Some((1, false)));
-        assert_eq!(overlay_find_row(&rows, "editor", 1, true, true), Some((3, false)));
-        assert_eq!(overlay_find_row(&rows, "editor", 3, true, true), Some((1, true)));
+        assert_eq!(
+            overlay_find_row(&rows, "editor", 0, true, false),
+            Some((1, false))
+        );
+        assert_eq!(
+            overlay_find_row(&rows, "editor", 1, true, false),
+            Some((1, false))
+        );
+        assert_eq!(
+            overlay_find_row(&rows, "editor", 1, true, true),
+            Some((3, false))
+        );
+        assert_eq!(
+            overlay_find_row(&rows, "editor", 3, true, true),
+            Some((1, true))
+        );
 
         // Uppercase enables case-sensitive match
-        assert_eq!(overlay_find_row(&rows, "Editor", 0, true, false), Some((1, false)));
-        assert_eq!(overlay_find_row(&rows, "Editor", 1, true, true), Some((1, true)));
+        assert_eq!(
+            overlay_find_row(&rows, "Editor", 0, true, false),
+            Some((1, false))
+        );
+        assert_eq!(
+            overlay_find_row(&rows, "Editor", 1, true, true),
+            Some((1, true))
+        );
 
         // Backward search and wrap
-        assert_eq!(overlay_find_row(&rows, "editor", 3, false, false), Some((3, false)));
-        assert_eq!(overlay_find_row(&rows, "editor", 3, false, true), Some((1, false)));
-        assert_eq!(overlay_find_row(&rows, "editor", 1, false, true), Some((3, true)));
+        assert_eq!(
+            overlay_find_row(&rows, "editor", 3, false, false),
+            Some((3, false))
+        );
+        assert_eq!(
+            overlay_find_row(&rows, "editor", 3, false, true),
+            Some((1, false))
+        );
+        assert_eq!(
+            overlay_find_row(&rows, "editor", 1, false, true),
+            Some((3, true))
+        );
 
         // Missing query returns None
         assert_eq!(overlay_find_row(&rows, "nonexistent", 0, true, false), None);

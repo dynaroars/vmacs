@@ -37,11 +37,7 @@ fn read_from_cmd(program: &str, args: &[&str]) -> Option<String> {
         return None;
     }
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    if text.is_empty() {
-        None
-    } else {
-        Some(text)
-    }
+    if text.is_empty() { None } else { Some(text) }
 }
 
 pub fn copy(text: &str) {
@@ -71,7 +67,7 @@ pub fn paste() -> Option<String> {
         if has_wayland() {
             return read_from_cmd("wl-paste", &["--no-newline"]);
         }
-        return None;
+        None
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {

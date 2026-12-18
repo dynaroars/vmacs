@@ -360,10 +360,10 @@ impl Buffer {
         let hay = &self.text[..end];
         let mut last = None;
         for (i, _) in hay.char_indices() {
-            if let Some(len) = match_case_insensitive_prefix(&hay[i..], needle) {
-                if i + len <= end {
-                    last = Some((i, i + len));
-                }
+            if let Some(len) = match_case_insensitive_prefix(&hay[i..], needle)
+                && i + len <= end
+            {
+                last = Some((i, i + len));
             }
         }
         last
@@ -517,8 +517,14 @@ mod tests {
         buf.insert_char(0, 'é');
         fs::write(&path, [0xff]).unwrap();
         assert!(buf.changed_on_disk());
-        assert_eq!(buf.load_file(name).unwrap_err().kind(), io::ErrorKind::InvalidData);
-        assert!(buf.save_file(path.parent().unwrap().to_str().unwrap()).is_err());
+        assert_eq!(
+            buf.load_file(name).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert!(
+            buf.save_file(path.parent().unwrap().to_str().unwrap())
+                .is_err()
+        );
         assert_eq!(buf.text, "é");
         assert!(buf.modified);
         assert_eq!(fs::read(&path).unwrap(), [0xff]);

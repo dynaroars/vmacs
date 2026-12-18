@@ -272,67 +272,65 @@ pub fn render_window(
                 found_point = true;
 
                 // Render Copilot-style dim gray ghost text at cursor when at EOL or EOF
-                if is_current {
-                    if let Some(gtext) = ghost {
-                        let at_eol = scan >= buf.len() || buf.char_at(scan) == Some('\n');
-                        if at_eol && !gtext.is_empty() && i < win.top + win.rows {
-                            let first_line = gtext.split('\n').next().unwrap_or("");
-                            if !first_line.is_empty() && j < cols {
-                                let ghost_bg = if cur_line_range.is_some() {
-                                    Some(hl_bg)
-                                } else {
-                                    None
-                                };
-                                out.push_str("\x1b[0;38;5;244m");
-                                if let Some(bg) = ghost_bg {
-                                    out.push_str(bg);
+                if is_current && let Some(gtext) = ghost {
+                    let at_eol = scan >= buf.len() || buf.char_at(scan) == Some('\n');
+                    if at_eol && !gtext.is_empty() && i < win.top + win.rows {
+                        let first_line = gtext.split('\n').next().unwrap_or("");
+                        if !first_line.is_empty() && j < cols {
+                            let ghost_bg = if cur_line_range.is_some() {
+                                Some(hl_bg)
+                            } else {
+                                None
+                            };
+                            out.push_str("\x1b[0;38;5;244m");
+                            if let Some(bg) = ghost_bg {
+                                out.push_str(bg);
+                            }
+                            last_style = None;
+                            for gch in first_line.chars() {
+                                if gch == '\r' {
+                                    continue;
                                 }
-                                last_style = None;
-                                for gch in first_line.chars() {
-                                    if gch == '\r' {
-                                        continue;
-                                    }
-                                    let mut gw = char_width(gch, j, tw);
-                                    if j + gw > cols && j > 0 {
-                                        if i + 1 >= win.top + win.rows {
-                                            break;
-                                        }
-                                        finish_line(out, j, cols, has_right_border, ghost_bg);
-                                        i += 1;
-                                        j = 0;
-                                        let _ = write!(
-                                            out,
-                                            "\x1b[{};{}H\x1b[0;38;5;244m",
-                                            i + 1,
-                                            win.left + 1
-                                        );
-                                        if let Some(bg) = ghost_bg {
-                                            out.push_str(bg);
-                                        }
-                                        gw = char_width(gch, j, tw);
-                                    }
-                                    if j + gw > cols {
+                                let mut gw = char_width(gch, j, tw);
+                                if j + gw > cols && j > 0 {
+                                    if i + 1 >= win.top + win.rows {
                                         break;
                                     }
-                                    if gch == '\t' {
-                                        for _ in 0..gw {
-                                            out.push(' ');
-                                        }
-                                    } else if (gch as u32) < 0x20 || gch == '\x7f' {
-                                        let ctrl_ch = if gch == '\x7f' {
-                                            '?'
-                                        } else {
-                                            ((gch as u8) + b'@') as char
-                                        };
-                                        out.push('^');
-                                        out.push(ctrl_ch);
-                                    } else {
-                                        out.push(gch);
+                                    finish_line(out, j, cols, has_right_border, ghost_bg);
+                                    i += 1;
+                                    j = 0;
+                                    let _ = write!(
+                                        out,
+                                        "\x1b[{};{}H\x1b[0;38;5;244m",
+                                        i + 1,
+                                        win.left + 1
+                                    );
+                                    if let Some(bg) = ghost_bg {
+                                        out.push_str(bg);
                                     }
-                                    j += gw;
+                                    gw = char_width(gch, j, tw);
                                 }
-                                out.push_str("\x1b[0m");
+                                if j + gw > cols {
+                                    break;
+                                }
+                                if gch == '\t' {
+                                    for _ in 0..gw {
+                                        out.push(' ');
+                                    }
+                                } else if (gch as u32) < 0x20 || gch == '\x7f' {
+                                    let ctrl_ch = if gch == '\x7f' {
+                                        '?'
+                                    } else {
+                                        ((gch as u8) + b'@') as char
+                                    };
+                                    out.push('^');
+                                    out.push(ctrl_ch);
+                                } else {
+                                    out.push(gch);
+                                }
+                                j += gw;
                             }
+                            out.push_str("\x1b[0m");
                         }
                     }
                 }
@@ -400,7 +398,11 @@ pub fn render_window(
                         j += 1;
                     }
                 } else if (ch as u32) < 0x20 || ch == '\x7f' {
-                    let ctrl_ch = if ch == '\x7f' { '?' } else { ((ch as u8) + b'@') as char };
+                    let ctrl_ch = if ch == '\x7f' {
+                        '?'
+                    } else {
+                        ((ch as u8) + b'@') as char
+                    };
                     if j + 2 > cols && j > 0 {
                         finish_line(out, j, cols, has_right_border, line_bg);
                         last_style = None;
@@ -582,7 +584,12 @@ pub fn render_completions(out: &mut String, rows: usize, cols: usize, items: &[S
 
     let dir_prefix = items
         .first()
-        .and_then(|s| s.strip_suffix('/').unwrap_or(s).rfind('/').map(|i| &s[..=i]))
+        .and_then(|s| {
+            s.strip_suffix('/')
+                .unwrap_or(s)
+                .rfind('/')
+                .map(|i| &s[..=i])
+        })
         .filter(|p| items.iter().all(|s| s.starts_with(p)))
         .unwrap_or("");
     let labels: Vec<&str> = items
@@ -633,7 +640,10 @@ pub fn render_completions(out: &mut String, rows: usize, cols: usize, items: &[S
             }
             line_col += cell_w;
             if c + 1 < num_cols {
-                for _ in 0..col_w.saturating_sub(cell_w).min(cols.saturating_sub(line_col)) {
+                for _ in 0..col_w
+                    .saturating_sub(cell_w)
+                    .min(cols.saturating_sub(line_col))
+                {
                     out.push(' ');
                     line_col += 1;
                 }
@@ -731,26 +741,27 @@ fn find_matching_bracket(bytes: &[u8], point: usize) -> Option<(usize, usize)> {
         }
     };
 
-    let (pos, open, target, forward) = if let Some((t, fwd)) = bytes.get(point).copied().and_then(classify) {
-        (point, bytes[point], t, fwd)
-    } else if point > 0 {
-        let b = bytes[point - 1];
-        let (t, fwd) = classify(b)?;
-        if fwd {
+    let (pos, open, target, forward) =
+        if let Some((t, fwd)) = bytes.get(point).copied().and_then(classify) {
+            (point, bytes[point], t, fwd)
+        } else if point > 0 {
+            let b = bytes[point - 1];
+            let (t, fwd) = classify(b)?;
+            if fwd {
+                return None;
+            }
+            (point - 1, b, t, false)
+        } else {
             return None;
-        }
-        (point - 1, b, t, false)
-    } else {
-        return None;
-    };
+        };
 
     let mut depth = 0usize;
     if forward {
         let limit = bytes.len().min(pos + MAX_SCAN);
-        for i in (pos + 1)..limit {
-            if bytes[i] == open {
+        for (i, &byte) in bytes.iter().enumerate().take(limit).skip(pos + 1) {
+            if byte == open {
                 depth += 1;
-            } else if bytes[i] == target {
+            } else if byte == target {
                 if depth == 0 {
                     return Some((pos, i));
                 }
@@ -759,10 +770,10 @@ fn find_matching_bracket(bytes: &[u8], point: usize) -> Option<(usize, usize)> {
         }
     } else {
         let start = pos.saturating_sub(MAX_SCAN);
-        for i in (start..pos).rev() {
-            if bytes[i] == open {
+        for (i, &byte) in bytes[..pos].iter().enumerate().skip(start).rev() {
+            if byte == open {
                 depth += 1;
-            } else if bytes[i] == target {
+            } else if byte == target {
                 if depth == 0 {
                     return Some((i, pos));
                 }

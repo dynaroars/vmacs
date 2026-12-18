@@ -17,13 +17,19 @@ pub enum EnterAction {
 
 fn parse_checkbox(line: &str) -> Option<(usize, char, bool, usize)> {
     let bytes = line.as_bytes();
-    let indent = bytes.iter().take_while(|&&b| b == b' ' || b == b'\t').count();
+    let indent = bytes
+        .iter()
+        .take_while(|&&b| b == b' ' || b == b'\t')
+        .count();
     let rest = &bytes[indent..];
     if rest.len() < 5 {
         return None;
     }
     let bullet = rest[0];
-    if !matches!(bullet, b'-' | b'*' | b'+') || rest[1] != b' ' || rest[2] != b'[' || rest[4] != b']'
+    if !matches!(bullet, b'-' | b'*' | b'+')
+        || rest[1] != b' '
+        || rest[2] != b'['
+        || rest[4] != b']'
     {
         return None;
     }
@@ -48,7 +54,10 @@ enum HeadingState {
 
 fn parse_heading_todo(line: &str) -> Option<(usize, usize, Option<HeadingState>)> {
     let bytes = line.as_bytes();
-    let indent = bytes.iter().take_while(|&&b| b == b' ' || b == b'\t').count();
+    let indent = bytes
+        .iter()
+        .take_while(|&&b| b == b' ' || b == b'\t')
+        .count();
     let rest = &line[indent..];
     let hashes = rest.bytes().take_while(|&b| b == b'#').count();
     if !(1..=6).contains(&hashes) {
@@ -93,9 +102,15 @@ fn strip_done_date(s: &str) -> &str {
         && b[b.len() - 1] == b']'
         && b[b.len() - 7] == b'-'
         && b[b.len() - 4] == b'-'
-        && b[b.len() - 11..b.len() - 7].iter().all(|c| c.is_ascii_digit())
-        && b[b.len() - 6..b.len() - 4].iter().all(|c| c.is_ascii_digit())
-        && b[b.len() - 3..b.len() - 1].iter().all(|c| c.is_ascii_digit())
+        && b[b.len() - 11..b.len() - 7]
+            .iter()
+            .all(|c| c.is_ascii_digit())
+        && b[b.len() - 6..b.len() - 4]
+            .iter()
+            .all(|c| c.is_ascii_digit())
+        && b[b.len() - 3..b.len() - 1]
+            .iter()
+            .all(|c| c.is_ascii_digit())
     {
         &s[..b.len() - 13]
     } else {
@@ -380,15 +395,24 @@ mod tests {
             "  - [ ] buy milk"
         );
         assert_eq!(toggle_line_with_date("* [X] done", d), "* [ ] done");
-        assert_eq!(toggle_line_with_date("- plain bullet", d), "- [ ] plain bullet");
-        assert_eq!(toggle_line_with_date("  plain line", d), "  - [ ] plain line");
+        assert_eq!(
+            toggle_line_with_date("- plain bullet", d),
+            "- [ ] plain bullet"
+        );
+        assert_eq!(
+            toggle_line_with_date("  plain line", d),
+            "  - [ ] plain line"
+        );
         assert_eq!(toggle_line_with_date("  ", d), "  - [ ] ");
     }
 
     #[test]
     fn toggle_heading_cycles_todo_done_none() {
         let d = "2026-12-06";
-        assert_eq!(toggle_line_with_date("## Write draft", d), "## TODO Write draft");
+        assert_eq!(
+            toggle_line_with_date("## Write draft", d),
+            "## TODO Write draft"
+        );
         assert_eq!(
             toggle_line_with_date("## TODO Write draft", d),
             "## DONE Write draft [2026-12-06]"

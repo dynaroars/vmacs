@@ -35,7 +35,8 @@ Use `-h` or `--help` for options and `-v` or `--version` for the version.
 
 ## Features
 
-* The editor uses the Rust standard library and `libc` and writes each frame in one flush.
+* The editor writes each frame in one flush using the standard library and `libc`.
+  AI completion uses `serde_json` for requests and responses.
 * **Split panes (Emacs windows):** Horizontal (`C-x 2`) and vertical (`C-x 3`) splits, focus switching (`C-x o`), close current (`C-x 0`) or others (`C-x 1`), with independent files or synchronized views of the same buffer
 * **Multi-buffer editing:** Open files (`C-x C-f` with Tab completion), insert files (`C-x i`), write-as (`C-x C-w`), switch buffers (`C-x b` with Tab completion and previous-buffer default), kill (`C-x k`)
 * **Auto-reload external file changes:** Unmodified buffers automatically reload when changed on disk; modified buffers prompt `(o)verwrite, (r)eload, (c)ancel` on save
