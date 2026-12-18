@@ -75,11 +75,11 @@ if [ "$(uname -s)" = "Linux" ]; then
             VEX_BIN="$(command -v vex)"
         fi
         if [ -n "$VEX_BIN" ]; then
-            EXEC_LINE="\"${VEX_BIN}\" -i vmacs -- \"${INSTALL_DIR}/vmacs\" %F"
+            EXEC_LINE="\"${VEX_BIN}\" -i vmacs -- \"${INSTALL_DIR}/vmacs\" %f"
             TERM_LINE="false"
             WM_CLASS_LINE="StartupWMClass=vmacs"
         else
-            EXEC_LINE="\"${INSTALL_DIR}/vmacs\" %F"
+            EXEC_LINE="\"${INSTALL_DIR}/vmacs\" %f"
             TERM_LINE="true"
             WM_CLASS_LINE=""
         fi

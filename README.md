@@ -28,9 +28,14 @@ cargo build --release
 ./target/release/vmacs [filename]
 ```
 
+Run `vmacs [--] [FILE]` to open one file or start with a scratch buffer.
+Use `C-x C-f` to open another file in the same session.
+The desktop launcher opens one window per file in `vex` when available.
+Use `-h` or `--help` for options and `-v` or `--version` for the version.
+
 ## Features
 
-* **Fast & tiny:** ~550 KB stripped binary, pure Rust `std` + `libc` only (zero `ncurses` dependency), single-flush ANSI rendering
+* The editor uses the Rust standard library and `libc` and writes each frame in one flush.
 * **Split panes (Emacs windows):** Horizontal (`C-x 2`) and vertical (`C-x 3`) splits, focus switching (`C-x o`), close current (`C-x 0`) or others (`C-x 1`), with independent files or synchronized views of the same buffer
 * **Multi-buffer editing:** Open files (`C-x C-f` with Tab completion), insert files (`C-x i`), write-as (`C-x C-w`), switch buffers (`C-x b` with Tab completion and previous-buffer default), kill (`C-x k`)
 * **Auto-reload external file changes:** Unmodified buffers automatically reload when changed on disk; modified buffers prompt `(o)verwrite, (r)eload, (c)ancel` on save
